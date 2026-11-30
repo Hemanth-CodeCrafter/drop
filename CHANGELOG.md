@@ -77,3 +77,7 @@ See `docs/PHASE23_REPORT.md` for approved requirements, API contract, migration,
 - Preserve Phase 2.3 execution rules; generation and execution UI deferred.
 - Add 10 backend and 7 frontend tests; local 65 passed / 48 PostgreSQL skipped; full CI pending.
 - See docs/PHASE3D_REPORT.md for compatibility decisions and limitations.
+
+### PR #5 conflict reconciliation
+- Compared the supplied main and Phase 3D branch snapshots; retained Phase 2.3 functionality and all existing test functions.
+- User-reported Phase 3D CI: 113 backend and 20 frontend tests passed. Reconciliation local checks and limitations are recorded in docs/TEST_RESULTS.txt.
