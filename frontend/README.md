@@ -1,0 +1,23 @@
+# DROP frontend — Phase 3B
+
+Node 22 and npm. From `frontend/`:
+
+```sh
+npm install
+cp .env.example .env.local
+# Edit .env.local: backend origin, Supabase project URL and public anon/publishable key.
+npm run dev
+```
+
+Windows: use `Copy-Item .env.example .env.local` in PowerShell. Never use service-role keys, database passwords or JWT signing secrets in VITE variables. Start backend using root README. Set `DROP_CORS_ORIGINS=http://localhost:5173`. Provision a Supabase user and matching DROP profile/session assignment using the backend's existing process. No signup or fake identity. Current login uses provisioned email/password; operator ID login is not yet implemented. If environment configuration is missing, a setup notice appears rather than a fake dashboard.
+
+Open http://localhost:5173. Read-only sessions, grippers, task list and task detail are available after authentication. Start/Complete/Retake and generation will be added in later phases. No database schema changes.
+
+```sh
+npm run typecheck
+npm test
+npm run build
+npm run preview
+```
+
+Build output: `dist/`. For future deployment configure SPA fallback for `/tasks/:tid`, exact CORS origins, HTTPS, and public environment variables at build time. Vite preview defaults to port 4173, so add that origin explicitly for authenticated preview if needed. First CI installation generates a lockfile; create/commit it from trusted install and use npm ci thereafter. Full dependency installation and browser checks were blocked locally by network DNS. See `../docs/PHASE3B_REPORT.md`.
