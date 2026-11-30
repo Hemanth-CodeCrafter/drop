@@ -30,7 +30,8 @@ class OperationSpec:
 @dataclass(frozen=True)
 class DuplicateScope:
     """Which fields (besides the Work Session, implied by the caller's existing keys) make two tasks
-    duplicates. APPROVED initial scope: session + environment + workstation + operation + signature.
+    duplicates. APPROVED Phase 2.2 scope: session + gripper allocation + environment + workstation + operation + signature.
+    The caller scopes existing keys to the selected session and allocation.
     Completed tasks stay in duplicate detection; a future supervisor regeneration flow is separate."""
     environment: bool = True
     workstation: bool = True
@@ -122,6 +123,8 @@ def _body(op: OperationSpec, items: tuple[tuple[str | None, str], ...], workstat
         for _, field, spec, conversion in Formatter().parse(op.title_template):
             if field is not None and (field not in fields or spec or conversion):
                 raise ValueError("Unsupported template field")
+            if field == "workstation" and not workstation.strip():
+                raise ValueError("Workstation required by title template")
         body = " ".join(op.title_template.format(**fields).split())
         if not body: raise ValueError("Empty title")
         return body
@@ -183,7 +186,7 @@ def generate(req: GenerationRequest, existing_keys: frozenset | set = frozenset(
     skipped: list[SkippedTask] = []
     for items in combos:
         sig = _signature(op.pattern, items)
-        pt = PlannedTask(op.code, op.pattern, items, sig, _body(op, items, req.workstation_name),
+        pt = PlannedTask(op.code, op.pattern, items, sig, _body(op, items, req.workstation_name).upper(),
                          req.environment_id, req.workstation_id)
         if pt.key(scope) in existing_keys:
             skipped.append(SkippedTask(pt, "ALREADY_EXISTS"))

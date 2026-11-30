@@ -1,41 +1,26 @@
-# DROP Phase 2.1 — update manifest
+# DROP changelog
 
-Base: `DROP_Phase2_candidate.zip` (user-reported 47 passing tests).
-Base archive SHA-256: `f2b293a39bef0fd9e4544c7d10c7425bc1c2b6a7b63bb170b593ba6b4400af29`.
+## Phase 2.2 — gripper identity candidate
+Baseline Phase 2.1 full archive; user reported 75 passing tests on GitHub. Direct Git clone unavailable. New verification target: 87 tests, 0 skipped. Local result: 57 passed, 30 skipped. No deletions.
 
-Apply the update-only archive over a clean local clone of that baseline on a separate `phase-2.1-hardening` branch. Copy the contents inside `drop/` into the repository root. Do not replace the repository folder itself or touch `.git`. If you changed any of these files yourself, inspect conflicts before replacing. No files are removed. Full archive also supplied.
+### Modified files
+- `README.md` — updated setup/API/upgrade guidance
+- `CHANGELOG.md` — this file
+- `backend/app/models.py` — allocation model and allocation-scoped constraints
+- `backend/app/services.py` — provisioning, independent counters, generation, repeat, equipment checks
+- `backend/app/main.py` — gripper routes and required allocation selection
+- `backend/app/domain/generation.py` — uppercase title generation and template validation
+- `backend/scripts/runtime_grants.sql` — allocation permissions and revoke old counter permission
+- `backend/scripts/demo_seed.sql` — descriptive title examples
+- `backend/tests/test_domain.py` — updated expected uppercase titles
+- `backend/tests/test_phase2.py` — contract and title tests
+- `backend/tests/test_postgres.py` — migration fixtures, updated existing cases, nine new PostgreSQL cases
+- `docs/DECISIONS.md`, `docs/SCHEMA.md`, `docs/ENGINEERING_PLAN.md` — Phase 2.2 precedence notes
+- `docs/TEST_RESULTS.txt` — local output
 
-## Modified (16)
-- `.github/workflows/backend.yml`
-- `README.md`
-- `backend/alembic.ini`
-- `backend/app/domain/generation.py`
-- `backend/app/domain/policy.py`
-- `backend/app/domain/shifts.py`
-- `backend/app/main.py`
-- `backend/app/services.py`
-- `backend/scripts/runtime_grants.sql`
-- `backend/tests/test_phase2.py`
-- `backend/tests/test_postgres.py`
-- `docs/DECISIONS.md`
-- `docs/ENGINEERING_PLAN.md`
-- `docs/PHASE2_REPORT.md`
-- `docs/SCHEMA.md`
-- `docs/TEST_RESULTS.txt`
+### Added files
+- `backend/migrations/versions/0003_gripper_identity.py`
+- `docs/PHASE22_REPORT.md`
+- `docs/phase22_upgrade.sql`
 
-## Added (7)
-- `CHANGELOG.md`
-- `backend/migrations/versions/0002_batch_integrity.py`
-- `backend/tests/__init__.py`
-- `backend/tests/conftest.py`
-- `backend/tests/http_client.py`
-- `docs/PHASE21_REPORT.md`
-- `docs/phase21_upgrade.sql`
-
-## Removed (0)
-
-None.
-
-## Verification
-
-GitHub Actions should run all 75 tests; 54 passed locally and 21 PostgreSQL tests were skipped. See `docs/PHASE21_REPORT.md`. Do not merge until CI passes and its output has been reviewed. No deployment or live migration is required to run CI.
+No tracked files removed. Existing migrations, CI workflow and historical reports unchanged. See prior Phase 2.1 report for previous release changes.

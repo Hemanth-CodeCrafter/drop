@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from . import models as m, services as s
 from .domain.errors import DomainError
 
-app=FastAPI(title='DROP',version='0.2.1')
+app=FastAPI(title='DROP',version='0.2.2')
 origins=[x.strip() for x in os.getenv('DROP_CORS_ORIGINS','').split(',') if x.strip()]
 if '*' in origins: raise RuntimeError('Wildcard CORS is not allowed')
 if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','DELETE'],allow_headers=['Authorization','Content-Type','Idempotency-Key'])
@@ -67,6 +67,7 @@ class Input(BaseModel):
     def validate_text(cls,value): return check_text(value)
 Name=Annotated[str,StringConstraints(min_length=1,max_length=200)]
 class Generate(Input):
+    allocation_id:UUID
     environment_id:UUID
     workstation_id:UUID|None=None
     operation_id:UUID
@@ -76,9 +77,14 @@ class SessionInput(Input):
     session_date:date
     site_id:UUID
     shift_id:UUID
-    prefix:str=Field(default='A',pattern=r'^[A-Z]{1,8}$')
-class Start(Input): allocated_seconds:int|None=Field(default=None,gt=0,le=86400)
+class Start(Input):
+    allocation_id:UUID
+    allocated_seconds:int|None=Field(default=None,gt=0,le=86400)
 class Retake(Start): expected_last:int=Field(ge=1)
+class AllocationInput(Input):
+    prefix:str=Field(pattern=r'^[A-Z]{1,8}$')
+    umi_left:Name
+    umi_right:Name
 class Reason(Input): reason:str=Field(min_length=1,max_length=2000)
 class Device(Input):
     umi_left:Name|None=None
@@ -113,26 +119,37 @@ def me(db:DB,actor:Actor):
 @app.get('/api/v1/catalogue')
 def catalogue(db:DB,actor:Actor):
     return {t.name:s.rows(db,select(t).where(t.c.active)) for t in [m.site,m.shift,m.environment,m.workstation,m.operation]} | {'operation_roles':s.rows(db,select(m.role))}
+def session_response(value):
+    # Legacy columns remain for historical migration compatibility, not live numbering.
+    return {k:v for k,v in value.items() if k not in ('prefix','next_task_seq')}
 @app.get('/api/v1/sessions')
 def sessions(db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0)):
     q=select(m.work_session)
     if actor['role']=='operator': q=q.where(m.work_session.c.id.in_(select(m.assignment.c.session_id).where(m.assignment.c.user_id==actor['id'])))
-    return s.rows(db,q.order_by(m.work_session.c.session_date.desc(),m.work_session.c.id).limit(limit).offset(offset))
+    return [session_response(x) for x in s.rows(db,q.order_by(m.work_session.c.session_date.desc(),m.work_session.c.id).limit(limit).offset(offset))]
 @app.post('/api/v1/sessions')
 def open_session(p:SessionInput,db:DB,actor:Actor,key:Key):
-    data=p.model_dump(); return s.command(db,actor,key,'open_session',data,lambda:s.session_open(db,actor,key,data))
+    data=p.model_dump(); return session_response(s.command(db,actor,key,'open_session',data,lambda:s.session_open(db,actor,key,data)))
 @app.post('/api/v1/sessions/{sid}/close')
-def close_session(sid:UUID,db:DB,actor:Actor,key:Key): return s.command(db,actor,key,['close',sid],{},lambda:s.session_transition(db,actor,key,sid,'close'))
+def close_session(sid:UUID,db:DB,actor:Actor,key:Key): return session_response(s.command(db,actor,key,['close',sid],{},lambda:s.session_transition(db,actor,key,sid,'close')))
 @app.post('/api/v1/sessions/{sid}/reopen')
-def reopen_session(sid:UUID,p:Reason,db:DB,actor:Actor,key:Key): return s.command(db,actor,key,['reopen',sid],p.model_dump(),lambda:s.session_transition(db,actor,key,sid,'reopen',p.reason))
+def reopen_session(sid:UUID,p:Reason,db:DB,actor:Actor,key:Key): return session_response(s.command(db,actor,key,['reopen',sid],p.model_dump(),lambda:s.session_transition(db,actor,key,sid,'reopen',p.reason)))
+@app.get('/api/v1/sessions/{sid}/grippers')
+def grippers(sid:UUID,db:DB,actor:Actor):
+    s.read_session(db,actor,sid); return s.rows(db,select(m.allocation).where(m.allocation.c.session_id==sid).order_by(m.allocation.c.prefix))
+@app.post('/api/v1/sessions/{sid}/grippers')
+def create_gripper(sid:UUID,p:AllocationInput,db:DB,actor:Actor,key:Key):
+    data=p.model_dump(); return s.command(db,actor,key,['allocate',sid],data,lambda:s.create_allocation(db,actor,key,sid,data))
 @app.post('/api/v1/sessions/{sid}/generation-previews')
 def preview(sid:UUID,p:Generate,db:DB,actor:Actor): return s.generation_plan(db,actor,sid,p.model_dump())
 @app.post('/api/v1/sessions/{sid}/generation-batches')
 def generate(sid:UUID,p:Generate,db:DB,actor:Actor,key:Key):
     data=p.model_dump(); return s.command(db,actor,key,['generate',sid],data,lambda:s.generate_batch(db,actor,key,sid,data))
 @app.get('/api/v1/sessions/{sid}/tasks')
-def tasks(sid:UUID,db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0)):
-    s.read_session(db,actor,sid); return s.rows(db,select(m.task).where(m.task.c.session_id==sid).order_by(m.task.c.task_seq.asc().nulls_last(),m.task.c.id).limit(limit).offset(offset))
+def tasks(sid:UUID,db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),allocation_id:UUID|None=None):
+    s.read_session(db,actor,sid); q=select(m.task).where(m.task.c.session_id==sid)
+    if allocation_id: q=q.where(m.task.c.allocation_id==allocation_id)
+    return s.rows(db,q.order_by(m.task.c.allocation_id,m.task.c.task_seq.asc().nulls_last(),m.task.c.id).limit(limit).offset(offset))
 @app.get('/api/v1/tasks/{tid}')
 def task(tid:UUID,db:DB,actor:Actor):
     t=s.one(db,m.task,tid); s.read_session(db,actor,t['session_id'])

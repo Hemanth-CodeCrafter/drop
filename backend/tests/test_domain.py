@@ -27,12 +27,12 @@ def bodies(res):
 class Generation(unittest.TestCase):
     def test_single(self):
         self.assertEqual(bodies(g.generate(req(SORT, "ABC"))),
-                         [f"Sorting {x} on Conveyor Belt" for x in "ABC"])
+                         [f"SORTING {x} ON CONVEYOR BELT" for x in "ABC"])
 
     def test_pairs_unordered_no_self(self):
         r = g.generate(req(PAIR, "ABC"))
-        self.assertEqual(bodies(r), ["Stacking A and B on Conveyor Belt", "Stacking A and C on Conveyor Belt",
-                                     "Stacking B and C on Conveyor Belt"])
+        self.assertEqual(bodies(r), ["STACKING A AND B ON CONVEYOR BELT", "STACKING A AND C ON CONVEYOR BELT",
+                                     "STACKING B AND C ON CONVEYOR BELT"])
 
     def test_pair_count_and_uniqueness_random(self):
         rnd = random.Random(7)
@@ -55,7 +55,7 @@ class Generation(unittest.TestCase):
         first = g.generate(req(PAIR, "ABC"))
         existing = {t.dup_key for t in first.created}
         second = g.generate(req(PAIR, "DE"), existing)
-        self.assertEqual(bodies(second), ["Stacking D and E on Conveyor Belt"])  # no A+D etc.
+        self.assertEqual(bodies(second), ["STACKING D AND E ON CONVEYOR BELT"])  # no A+D etc.
         merged = g.generate(req(PAIR, "ABCDE"), existing)
         self.assertEqual(len(merged.created), 7)   # 10 pairs - 3 already generated
         self.assertEqual(len(merged.skipped), 3)
@@ -73,7 +73,7 @@ class Generation(unittest.TestCase):
 
     def test_roles_order_matters_and_no_permutation(self):
         r = g.generate(req(POUR, roles={"source": ["Cup"], "destination": ["Kettle"]}))
-        self.assertEqual(bodies(r), ["Pouring water from Cup to Kettle"])
+        self.assertEqual(bodies(r), ["POURING WATER FROM CUP TO KETTLE"])
         rev = g.generate(req(POUR, roles={"source": ["Kettle"], "destination": ["Cup"]}))
         self.assertNotEqual(r.created[0].signature, rev.created[0].signature)
 

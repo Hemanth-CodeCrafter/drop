@@ -48,7 +48,7 @@ def test_constraint_names_unique_per_table():
 def test_invalid_text_rejected(bad):
     from app.main import Reason, Device, Generate
     from pydantic import ValidationError
-    for model,data in [(Reason,{'reason':bad}),(Device,{'sd_cards':[bad]}),(Generate,{'environment_id':uuid4(),'operation_id':uuid4(),'materials':[bad]})]:
+    for model,data in [(Reason,{'reason':bad}),(Device,{'sd_cards':[bad]}),(Generate,{'allocation_id':uuid4(),'environment_id':uuid4(),'operation_id':uuid4(),'materials':[bad]})]:
         with pytest.raises(ValidationError): model.model_validate(data)
 
 
@@ -118,3 +118,24 @@ def test_validation_error_does_not_echo_input():
     assert response.status_code==422
     assert 'secret' not in response.body.decode()
     assert json.loads(response.body)['detail'][0]['loc']==['body','reason']
+
+
+def test_uppercase_descriptive_title():
+    from app.domain.titles import display_title
+    op=g.OperationSpec('wipe','Wiping',g.SINGLE,title_template='{operation} the {workstation} with {materials}')
+    result=g.generate(g.GenerationRequest(op,'env','station','Conveyor table',('Yellow napkin',)))
+    assert display_title(result.created[0].title_body,'B',53)=='B-53 WIPING THE CONVEYOR TABLE WITH YELLOW NAPKIN'
+
+
+def test_allocation_required_api_contract():
+    from app.main import Generate,Start,Retake
+    from pydantic import ValidationError
+    for model,body in [(Generate,{'environment_id':uuid4(),'operation_id':uuid4(),'materials':['Cup']}),(Start,{'allocated_seconds':120}),(Retake,{'expected_last':1})]:
+        with pytest.raises(ValidationError): model.model_validate(body)
+    paths=Client(app).get('/openapi.json').json()['paths']
+    assert set(paths['/api/v1/sessions/{sid}/grippers'])=={'get','post'}
+
+
+def test_workstation_required_when_title_references_it():
+    op=g.OperationSpec('wipe','Wiping',g.SINGLE,title_template='{operation} the {workstation} with {materials}')
+    with pytest.raises(DomainError): g.generate(g.GenerationRequest(op,'env',None,materials=('Yellow napkin',)))
