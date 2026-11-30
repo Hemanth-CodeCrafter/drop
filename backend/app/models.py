@@ -46,3 +46,7 @@ Index('ix_audit_entity',audit.c.entity_type,audit.c.entity_id,audit.c.created_at
 # ORM mappings available; services use SQLAlchemy Core explicitly for lock and write semantics.
 for _name,_table in [('Site',site),('Shift',shift),('AppUser',user),('WorkSession',work_session),('GripperAllocation',allocation),('SessionAssignment',assignment),('Environment',environment),('Workstation',workstation),('Operation',operation),('OperationRole',role),('GenerationBatch',batch),('GenerationBatchInput',batch_input),('Task',task),('TaskMaterial',material),('TaskAttempt',attempt),('TaskSelection',selection),('AttemptCorrection',correction),('AttemptDevice',device),('IdempotencyRecord',idempotency),('AuditEvent',audit)]:
     globals()[_name]=mapper_registry.map_imperatively(type(_name,(),{}),_table).class_
+
+# New definitions are site-specific; pre-3D catalogue rows remain shared for compatibility.
+site_environment=table('site_environment',fk('environment_id','environment',primary_key=True),fk('site_id','site'))
+site_shift=table('site_shift',fk('shift_id','shift',primary_key=True),fk('site_id','site'))

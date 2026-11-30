@@ -13,3 +13,8 @@ export interface Gripper {id:UUID;session_id:UUID;prefix:string;umi_left:string|
 export interface Task {id:UUID;session_id:UUID;allocation_id:UUID;environment_id:UUID;workstation_id:UUID|null;operation_id:UUID;status:TaskStatus;title_body:string;task_prefix:string|null;task_seq:number|null;first_started_at:string|null}
 export interface SelectionNotice {code:'PREVIOUS_TASK_ABORTED'|'PREVIOUS_SELECTION_RELEASED'|'TASK_ABORTED'|'SELECTION_RELEASED';task_uuid:UUID;title?:string;returned_to_available:boolean;message:string}
 export interface TaskDetail extends Task {title:string;task_id:string|null;selection_id:UUID|null;selected_by_me:boolean;provisional_task_id:string|null;provisional_title:string|null;available_to_pick:boolean;notice?:SelectionNotice|null;gripper_allocation:Gripper;attempts:(Attempt & {elapsed_seconds:number|null;device:unknown})[];effective_attempt_number:number|null;server_time:string;materials:{name_display:string;role_key:string|null;position:number}[]}
+export interface SiteCatalogue {environment:Named[];workstation:(Named & {environment_id:UUID})[];shift:Catalogue['shift']}
+export interface SessionFilters {site_id?:UUID;session_date?:string;shift_id?:UUID}
+export interface TaskFilters {status?:TaskStatus;search?:string;environment_id?:UUID;workstation_id?:UUID}
+export interface SessionSummary {counts:Record<TaskStatus,number>;total:number}
+export interface EquipmentInput {prefix:string;umi_left:string;umi_right:string;trinet:string|null;sd_cards:string[]}

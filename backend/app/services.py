@@ -33,6 +33,8 @@ def audit(db,actor,key,action,table,ident,before,after,reason=None):
     add(db,m.audit,actor_id=actor['id'],action=action,entity_type=table.name,entity_id=ident,old_state=jsonable_encoder(before),new_state=jsonable_encoder(after),reason=reason,request_id=str(uuid4()),idempotency_key=key)
 def authorize_replay(db,actor,scope,payload):
     """Recheck current permissions, without reapplying historical state transitions."""
+    if isinstance(scope,list) and scope[0]=='catalogue_create':
+        permit(db,actor,'manage_catalogue'); return
     if scope == 'open_session':
         permit(db,actor,'open_session'); return
     action,ident,*rest=scope
@@ -75,6 +77,12 @@ def session_open(db,actor,key,p):
     permit(db,actor,'open_session') # provisional privileged opening policy
     shift=one(db,m.shift,p['shift_id']); site=one(db,m.site,p['site_id'])
     if not shift['active'] or not site['active']: fail('INVALID_REQUEST','Inactive shift or site')
+    from .dashboard import visible_at, catalogue_for_site
+    db.execute(select(func.pg_advisory_xact_lock(3190305)))
+    if not db.scalar(select(m.shift.c.id).where(m.shift.c.id==shift['id'],visible_at(m.shift,m.site_shift,site['id']))): fail('INVALID_REQUEST','Shift belongs to another site')
+    existing=db.execute(select(m.work_session).where(m.work_session.c.session_date==p['session_date'],m.work_session.c.shift_id==shift['id'],m.work_session.c.site_id==site['id'])).mappings().one_or_none()
+    if existing: return dict(existing)
+    if shift['id'] not in {x['id'] for x in catalogue_for_site(db,site['id'])['shift']}: fail('INVALID_REQUEST','Use the site-specific shift schedule for new sessions')
     values=dict(session_date=p['session_date'],shift_id=shift['id'],site_id=site['id'],shift_start=shift['start_time'],shift_end=shift['end_time'],prefix=p.get('prefix','A'))
     created=db.execute(pg_insert(m.work_session).values(**values).on_conflict_do_nothing(index_elements=['session_date','shift_id','site_id']).returning(m.work_session)).mappings().one_or_none()
     if created:
@@ -116,6 +124,8 @@ def generation_plan(db,actor,sid,p,lock=False):
     s=one(db,m.work_session,sid,lock); permit(db,actor,'generate',sid)
     if s['status']!='open': fail('SESSION_CLOSED','Session is closed')
     selected_allocation(db,sid,p['allocation_id'],verified=True)
+    from .dashboard import visible_at
+    if not db.scalar(select(m.environment.c.id).where(m.environment.c.id==p['environment_id'],visible_at(m.environment,m.site_environment,s['site_id']))): fail('INVALID_GENERATION_REQUEST','Environment belongs to another site')
     env=one(db,m.environment,p['environment_id']); op=one(db,m.operation,p['operation_id']); station=one(db,m.workstation,p['workstation_id']) if p.get('workstation_id') else None
     if not env['active'] or not op['active'] or (station and (not station['active'] or station['environment_id']!=env['id'])): fail('INVALID_GENERATION_REQUEST','Invalid or inactive catalogue selection')
     roles=tuple(db.scalars(select(m.role.c.role_key).where(m.role.c.operation_id==op['id']).order_by(m.role.c.position)))

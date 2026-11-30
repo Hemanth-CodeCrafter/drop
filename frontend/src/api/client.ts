@@ -1,4 +1,4 @@
-import type {Me,Catalogue,WorkSession,Gripper,Task,TaskDetail} from './types';
+import type {Me,Catalogue,WorkSession,Gripper,Task,TaskDetail,Named,SiteCatalogue,SessionFilters,TaskFilters,SessionSummary,EquipmentInput} from './types';
 export class ApiError extends Error {constructor(public status:number,public code:string,message:string){super(message);this.name='ApiError'}}
 export function createApi(base:string,getToken:()=>Promise<string|null>,transport:typeof fetch=fetch){
  const root=base.replace(/\/+$/,'');
@@ -14,7 +14,17 @@ export function createApi(base:string,getToken:()=>Promise<string|null>,transpor
  }
  const read=<T>(path:string,signal?:AbortSignal)=>request<T>(path,signal);
  const id=encodeURIComponent;
- return {me:(signal?:AbortSignal)=>read<Me>('/me',signal),catalogue:(signal?:AbortSignal)=>read<Catalogue>('/catalogue',signal),sessions:(offset=0,signal?:AbortSignal)=>read<WorkSession[]>(`/sessions?limit=50&offset=${offset}`,signal),grippers:(sid:string,signal?:AbortSignal)=>read<Gripper[]>(`/sessions/${id(sid)}/grippers`,signal),tasks:(sid:string,allocation:string,offset=0,signal?:AbortSignal)=>read<Task[]>(`/sessions/${id(sid)}/tasks?limit=50&offset=${offset}&allocation_id=${id(allocation)}`,signal),task:(tid:string,signal?:AbortSignal)=>read<TaskDetail>(`/tasks/${id(tid)}`,signal),
+ const params=(filters:SessionFilters|TaskFilters)=>Object.entries(filters).filter(([,v])=>v!==undefined&&v!=='').map(([k,v])=>`&${id(k)}=${id(String(v))}`).join('');
+ const post=<T>(path:string,key:string,body:unknown)=>request<T>(path,undefined,'POST',key,body);
+ return {me:(signal?:AbortSignal)=>read<Me>('/me',signal),catalogue:(signal?:AbortSignal)=>read<Catalogue>('/catalogue',signal),sessions:(offset=0,signal?:AbortSignal,filters:SessionFilters={})=>read<WorkSession[]>(`/sessions?limit=50&offset=${offset}${params(filters)}`,signal),grippers:(sid:string,signal?:AbortSignal)=>read<Gripper[]>(`/sessions/${id(sid)}/grippers`,signal),tasks:(sid:string,allocation:string,offset=0,signal?:AbortSignal,filters:TaskFilters={})=>read<Task[]>(`/sessions/${id(sid)}/tasks?limit=50&offset=${offset}&allocation_id=${id(allocation)}${params(filters)}`,signal),task:(tid:string,signal?:AbortSignal)=>read<TaskDetail>(`/tasks/${id(tid)}`,signal),
+  siteCatalogue:(site:string,signal?:AbortSignal)=>read<SiteCatalogue>(`/sites/${id(site)}/catalogue`,signal),
+  summary:(sid:string,allocation:string,signal?:AbortSignal)=>read<SessionSummary>(`/sessions/${id(sid)}/summary?allocation_id=${id(allocation)}`,signal),
+  createSite:(name:string,key:string)=>post<Named>('/sites',key,{name}),
+  createEnvironment:(site_id:string,name:string,key:string)=>post<Named>('/environments',key,{site_id,name}),
+  createWorkstation:(environment_id:string,name:string,key:string)=>post<Named>('/workstations',key,{environment_id,name}),
+  createShift:(site_id:string,name:string,start_time:string,end_time:string,key:string)=>post<Named>('/shifts',key,{site_id,name,start_time,end_time}),
+  openSession:(site_id:string,shift_id:string,session_date:string,key:string)=>post<WorkSession>('/sessions',key,{site_id,shift_id,session_date}),
+  createEquipment:(sid:string,body:EquipmentInput,key:string)=>post<Gripper>(`/sessions/${id(sid)}/grippers`,key,body),
   pickTask:(tid:string,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/pick`,signal,'POST',key),
   leaveTask:(tid:string,selectionId:string,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/leave`,signal,'POST',key,{selection_id:selectionId}),
   startTask:(tid:string,allocationId:string,selectionId:string,allocatedSeconds:number|null,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/start`,signal,'POST',key,{allocation_id:allocationId,selection_id:selectionId,allocated_seconds:allocatedSeconds})};

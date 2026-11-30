@@ -32,7 +32,7 @@ def pg():
         with engine.begin() as db:
             actor=s.add(db,m.user,auth_user_id=uuid4(),operator_code='migration-baseline',display_name='Migration fixture',role='supervisor')
             site=s.add(db,m.site,name='migration-baseline'); shift=s.add(db,m.shift,name='migration-baseline',start_time=time(20),end_time=time(2))
-            session=s.session_open(db,actor,'open',dict(site_id=site['id'],shift_id=shift['id'],session_date=date(2026,11,7)))
+            session=s.add(db,m.work_session,site_id=site['id'],shift_id=shift['id'],session_date=date(2026,11,7),shift_start=time(20),shift_end=time(2))
             env=s.add(db,m.environment,name='migration-baseline',normalized_name='migration-baseline')
             op=s.add(db,m.operation,code='migration-baseline',name='Sorting',pattern='single',title_template='{operation} {materials}')
             # Use reflected old tables: current mappings contain revision 0003 columns.
@@ -294,7 +294,7 @@ def test_authenticated_api_lifecycle(pg,setup,signed_tokens,monkeypatch):
 
 def test_migration_preserves_existing_task(pg):
     with pg.begin() as db:
-        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0004_completion_identity'
+        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0005_dashboard_catalogue'
         tid=db.scalar(select(m.task.c.id).join(m.batch,m.batch.c.id==m.task.c.batch_id).join(m.user,m.user.c.id==m.batch.c.requested_by).where(m.user.c.operator_code=='migration-baseline'))
         task=s.detail(db,tid)
         assert task['task_id']=='A-01' and task['status']=='completed' and task['title_body']=='Sorting Cup'
@@ -715,3 +715,90 @@ def test_session_close_releases_unstarted_selection(pg,setup):
         assert s.one(db,m.task,tid)['status']=='pending'
         assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==1
     with pytest.raises(DomainError): cmd(pg,a,tid,'start',{'selection_id':UUID(chosen['selection_id']),'allocated_seconds':60},'stale')
+
+# Phase 3D: real database dashboard and configuration acceptance tests.
+def test_tracker_sites_seeded(pg):
+    with pg.begin() as db:
+        assert {'Site-1(BNB)','Site-2(Cafe/Restraunt)','Factory(Paragon)'} <= set(db.scalars(select(m.site.c.name)))
+
+def test_site_management_permissions_and_replay(pg,setup,signed_tokens,monkeypatch):
+    from app import main as api
+    from tests.http_client import Client
+    from sqlalchemy import update
+    a,b,sid,p=setup
+    monkeypatch.setattr(api,'engine',lambda:pg)
+    with pg.begin() as db:
+        op=s.add(db,m.user,auth_user_id=uuid4(),operator_code=uuid4().hex,display_name='Operator',role='operator')
+        admin=s.add(db,m.user,auth_user_id=uuid4(),operator_code=uuid4().hex,display_name='Admin',role='administrator')
+    client=Client(api.app)
+    def hdr(u,k):return {'Authorization':'Bearer '+signed_tokens(sub=str(u['auth_user_id'])),'Idempotency-Key':k}
+    name='Warehouse '+uuid4().hex
+    path='/api/v1/sites'
+    assert client.post(path,json={'name':name},headers=hdr(op,'x')).status_code==403
+    result=client.post(path,json={'name':name},headers=hdr(a,'new')); assert result.status_code==200,result.text
+    assert client.post(path,json={'name':name},headers=hdr(a,'new')).json()==result.json()
+    assert client.post(path,json={'name':' '+name.upper()+' '},headers=hdr(admin,'dup')).status_code==409
+    assert client.post(path,json={'name':'Admin '+uuid4().hex},headers=hdr(admin,'admin')).status_code==200
+    with pg.begin() as db: db.execute(update(m.user).where(m.user.c.id==a['id']).values(role='operator'))
+    assert client.post(path,json={'name':name},headers=hdr(a,'new')).status_code==403
+
+def test_site_specific_catalogue_and_generation(pg,setup):
+    from app import dashboard as d
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        site=s.one(db,m.work_session,sid)['site_id']
+        other=d.manage(db,a,'site','site',{'name':uuid4().hex})['id']
+        name='Kitchen '+uuid4().hex
+        e=d.manage(db,a,'env','environment',{'name':name,'site_id':site})
+        e2=d.manage(db,a,'env2','environment',{'name':name,'site_id':other})
+        w=d.manage(db,a,'ws','workstation',{'name':'Conveyor belt','environment_id':e['id']})
+        catalogue=d.catalogue_for_site(db,site)
+        assert e['id'] in {x['id'] for x in catalogue['environment']}
+        assert e2['id'] not in {x['id'] for x in catalogue['environment']}
+        assert w['id'] in {x['id'] for x in catalogue['workstation']}
+        with pytest.raises(DomainError) as err:s.generation_plan(db,a,sid,p|{'environment_id':e2['id']})
+        assert err.value.code=='INVALID_GENERATION_REQUEST'
+        assert len(s.generation_plan(db,a,sid,p|{'environment_id':e['id'],'workstation_id':w['id']}).created)==2
+
+def test_site_shift_overlap_and_scope(pg,setup):
+    from app import dashboard as d
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        site=s.one(db,m.work_session,sid)['site_id'];other=d.manage(db,a,'site','site',{'name':uuid4().hex})['id']
+        night=d.manage(db,a,'night','shift',{'name':'Night','site_id':site,'start_time':time(20),'end_time':time(2)})
+        with pytest.raises(DomainError):d.manage(db,a,'overlap','shift',{'name':'Overlap','site_id':site,'start_time':time(1),'end_time':time(3)})
+        d.manage(db,a,'early','shift',{'name':'Early','site_id':site,'start_time':time(2),'end_time':time(8)})
+        assert night['id'] not in {x['id'] for x in d.catalogue_for_site(db,other)['shift']}
+        with pytest.raises(DomainError):s.session_open(db,a,'wrong',dict(site_id=other,shift_id=night['id'],session_date=date(2026,12,1)))
+
+def test_dashboard_counts_and_filters(pg,setup):
+    from app import dashboard as d
+    from uuid import UUID
+    a,b,sid,p=setup
+    result=gen(pg,a,sid,p,'gen'); tid=UUID(result['tasks'][0]['id'])
+    started=cmd(pg,a,tid,'start',{'allocated_seconds':60},'start')
+    aid=UUID(started['attempts'][0]['id']);cmd(pg,a,tid,'complete',{},'done',aid)
+    with pg.begin() as db:
+        counts=d.summary(db,a,sid,p['allocation_id'])
+        assert counts['total']==2 and counts['counts']['completed']==1 and counts['counts']['pending']==1
+        assert len(s.rows(db,d.task_query(db,a,sid,p['allocation_id'],status='pending')))==1
+        assert [x['id'] for x in s.rows(db,d.task_query(db,a,sid,search='a-01'))]==[tid]
+        assert not s.rows(db,d.task_query(db,a,sid,search='%'))
+        assert len(s.rows(db,d.task_query(db,a,sid,environment_id=p['environment_id'])))==2
+        assert len(s.rows(db,d.task_query(db,a,sid).limit(1)))==1 and d.summary(db,a,sid)['total']==2
+
+def test_dashboard_assignment_and_session_filters(pg,setup,signed_tokens,monkeypatch):
+    from app import main as api
+    from tests.http_client import Client
+    a,b,sid,p=setup
+    monkeypatch.setattr(api,'engine',lambda:pg)
+    with pg.begin() as db:
+        op=s.add(db,m.user,auth_user_id=uuid4(),operator_code=uuid4().hex,display_name='Operator',role='operator')
+        session=s.one(db,m.work_session,sid)
+    client=Client(api.app); headers={'Authorization':'Bearer '+signed_tokens(sub=str(op['auth_user_id']))}
+    path=f'/api/v1/sessions/{sid}/summary'
+    assert client.get(path,headers=headers).status_code==403
+    with pg.begin() as db:db.execute(insert(m.assignment).values(session_id=sid,user_id=op['id'],assigned_by=a['id']))
+    assert client.get(path,headers=headers).json()['total']==0
+    query=f"?site_id={session['site_id']}&session_date={session['session_date']}&shift_id={session['shift_id']}"
+    assert [x['id'] for x in client.get('/api/v1/sessions'+query,headers=headers).json()]==[str(sid)]

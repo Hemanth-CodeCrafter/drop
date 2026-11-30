@@ -2,8 +2,8 @@
 import os
 from functools import lru_cache
 from uuid import UUID
-from datetime import date
-from typing import Annotated
+from datetime import date, time
+from typing import Annotated, Literal
 import jwt
 from fastapi import FastAPI, Depends, Header, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError
-from . import models as m, services as s
+from . import models as m, services as s, dashboard as d
 from .domain.errors import DomainError
 
 app=FastAPI(title='DROP',version='0.2.3')
@@ -73,6 +73,15 @@ class Generate(Input):
     operation_id:UUID
     materials:list[Name]=Field(default_factory=list,max_length=30)
     role_materials:dict[Name,Annotated[list[Name],Field(max_length=30)]]=Field(default_factory=dict,max_length=30)
+class SiteInput(Input):
+    name:Name
+class EnvironmentInput(SiteInput):
+    site_id:UUID
+class StationInput(SiteInput):
+    environment_id:UUID
+class ShiftInput(EnvironmentInput):
+    start_time:time
+    end_time:time
 class SessionInput(Input):
     session_date:date
     site_id:UUID
@@ -126,9 +135,27 @@ def catalogue(db:DB,actor:Actor):
 def session_response(value):
     # Legacy columns remain for historical migration compatibility, not live numbering.
     return {k:v for k,v in value.items() if k not in ('prefix','next_task_seq')}
+@app.get('/api/v1/sites/{site_id}/catalogue')
+def site_catalogue(site_id:UUID,db:DB,actor:Actor): return d.catalogue_for_site(db,site_id)
+
+def create_catalogue(kind,p,db,actor,key):
+    data=p.model_dump(); return s.command(db,actor,key,['catalogue_create',kind],data,lambda:d.manage(db,actor,key,kind,data))
+@app.post('/api/v1/sites')
+def create_site(p:SiteInput,db:DB,actor:Actor,key:Key): return create_catalogue('site',p,db,actor,key)
+@app.post('/api/v1/environments')
+def create_environment(p:EnvironmentInput,db:DB,actor:Actor,key:Key): return create_catalogue('environment',p,db,actor,key)
+@app.post('/api/v1/workstations')
+def create_station(p:StationInput,db:DB,actor:Actor,key:Key): return create_catalogue('workstation',p,db,actor,key)
+@app.post('/api/v1/shifts')
+def create_shift(p:ShiftInput,db:DB,actor:Actor,key:Key): return create_catalogue('shift',p,db,actor,key)
+@app.get('/api/v1/sessions/{sid}/summary')
+def session_summary(sid:UUID,db:DB,actor:Actor,allocation_id:UUID|None=None): return d.summary(db,actor,sid,allocation_id)
 @app.get('/api/v1/sessions')
-def sessions(db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0)):
+def sessions(db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),site_id:UUID|None=None,session_date:date|None=None,shift_id:UUID|None=None):
     q=select(m.work_session)
+    if site_id: q=q.where(m.work_session.c.site_id==site_id)
+    if session_date: q=q.where(m.work_session.c.session_date==session_date)
+    if shift_id: q=q.where(m.work_session.c.shift_id==shift_id)
     if actor['role']=='operator': q=q.where(m.work_session.c.id.in_(select(m.assignment.c.session_id).where(m.assignment.c.user_id==actor['id'])))
     return [session_response(x) for x in s.rows(db,q.order_by(m.work_session.c.session_date.desc(),m.work_session.c.id).limit(limit).offset(offset))]
 @app.post('/api/v1/sessions')
@@ -150,9 +177,11 @@ def preview(sid:UUID,p:Generate,db:DB,actor:Actor): return s.generation_plan(db,
 def generate(sid:UUID,p:Generate,db:DB,actor:Actor,key:Key):
     data=p.model_dump(); return s.command(db,actor,key,['generate',sid],data,lambda:s.generate_batch(db,actor,key,sid,data))
 @app.get('/api/v1/sessions/{sid}/tasks')
-def tasks(sid:UUID,db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),allocation_id:UUID|None=None):
-    s.read_session(db,actor,sid); q=select(m.task).where(m.task.c.session_id==sid)
-    if allocation_id: q=q.where(m.task.c.allocation_id==allocation_id)
+def tasks(sid:UUID,db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),allocation_id:UUID|None=None,status:Literal['pending','in_progress','completed','incomplete','retake_ready','voided','deleted']|None=None,search:str|None=Query(None,max_length=200),environment_id:UUID|None=None,workstation_id:UUID|None=None):
+    if search:
+        try: check_text(search)
+        except ValueError: raise HTTPException(422,'Invalid search text')
+    q=d.task_query(db,actor,sid,allocation_id,status,search,environment_id,workstation_id)
     return s.rows(db,q.order_by(m.task.c.allocation_id,m.task.c.task_seq.asc().nulls_last(),m.task.c.id).limit(limit).offset(offset))
 @app.get('/api/v1/tasks/{tid}')
 def task(tid:UUID,db:DB,actor:Actor):

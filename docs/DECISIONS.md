@@ -38,3 +38,9 @@ Status key: APPROVED (in the master prompt) · DEFAULT (review's recommended def
 - Start Again after an abort delegates to the normal Start transition. Starting a prepared retake activates its existing attempt, not a new attempt.
 - Permission rows marked provisional in `domain/policy.py` (generate, delete pending, close session, reports, start again, retake).
 - Who assigns operators to sessions, regeneration workflow, issue workflow, login identifier/password reset, outage tolerance, retention, workbook migration scope, prepared-retake session closure policy. A second Retake while a retake attempt is pending is refused under the approved lifecycle.
+
+## Phase 3D site configuration
+- APPROVED: administrators and supervisors can create new sites. Site names are records, not frontend constants. Original RAW site strings are preserved in the initial migration.
+- PROVISIONAL: same roles may create environments, workstations and shifts. Operator or supervisor may enter equipment under existing session authorization. No new Gripper Name field.
+- ENGINEERING: site-specific environment and shift bindings, legacy unbound catalogue entries remain shared. Site-specific schedule replaces shared shift choices for new sessions. Site/shift definitions are configurable; observed four shift windows are optional seed data, not approved immutable defaults.
+- DEFERRED: site deactivation/rename, assignment management UI, authentication simplification (3C), generation (3E), interactive picking/execution and abort notification (3F).

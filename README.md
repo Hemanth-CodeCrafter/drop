@@ -55,4 +55,7 @@ For an existing database: backup and rehearse restore, stop writers, finish or e
 
 Use separate migration owner and restricted runtime credentials (`MIGRATION_DATABASE_URL`, `DATABASE_URL`). Verify inherited permissions, private schema/Data API exposure, TLS, rate limits, live Supabase JWT key rotation and backup recovery before production. Keep secrets out of Git and browser bundles. No production deployment yet.
 
-Approved site creation by supervisor/admin remains planned in Phase 3D. Dashboard generation and execution UI, operator-visible abort notifications, reporting, and browser tests remain upcoming. See the current report for provisional policies and detailed handoff.
+Site creation by supervisors and administrators is implemented in Phase 3D. Dashboard generation and execution UI, operator-visible abort notifications, reporting, and browser tests remain upcoming. See the current report for provisional policies and detailed handoff.
+
+## Phase 3D dashboard candidate
+Apply `alembic upgrade head` to the database and reapply `backend/scripts/runtime_grants.sql` as migration owner. Three exact tracker site labels are seeded by migration 0005. Optionally apply `backend/scripts/tracker_shift_seed.sql` after confirming shifts, or configure site-specific shifts from the dashboard. Existing administrator-provisioned accounts and session assignments are required; no auth bypass. See `docs/PHASE3D_REPORT.md` for new API behavior, test results and rollout limitations.
