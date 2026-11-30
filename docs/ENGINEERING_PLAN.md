@@ -1,3 +1,5 @@
+> Historical foundation plan. Current status and tests are in `PHASE21_REPORT.md` and `TEST_RESULTS.txt`; old milestones and counts below are not current.
+
 # DROP: engineering plan (first deliverable)
 
 ## 1. Repository

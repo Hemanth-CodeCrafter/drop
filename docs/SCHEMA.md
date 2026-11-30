@@ -1,4 +1,6 @@
-# DROP: database schema design (draft v2, NOT yet migrated)
+# DROP: database schema design (historical draft v2)
+
+> Historical design, not the authoritative deployed schema. The frozen `0001_foundation.py` and additive `0002_batch_integrity.py` migrations, `backend/app/models.py`, and the Phase 2/2.1 reports define the current implementation. In particular, voided tasks retain duplicate protection, `cancelled` is not an attempt state, `issue` is deferred, and no material master exists. Phase 2.1 also enforces immutable batch context with triggers.
 
 Tags: **[A]** approved business constraint · **[E]** engineering choice · **[P]** provisional (pending confirmation; keep easy to change: named indexes/constraints, one migration each).
 Private schema `drop`; Supabase Data API off. UUID PKs [E]. States are `text` + CHECK, never DB enums [E]. No ON DELETE CASCADE [A]. Instants `timestamptz` UTC, shown in Asia/Kolkata [A]. App DB role: no DELETE on history tables, no UPDATE/DELETE on audit_event and attempt_correction [A].

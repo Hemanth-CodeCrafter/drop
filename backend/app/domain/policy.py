@@ -20,6 +20,7 @@ _RULES: dict[str, tuple[frozenset[str], bool, bool]] = {
     "void":             (frozenset({SUPERVISOR, ADMIN}), False, False),        # recommended
     "correct_attempt":  (frozenset({SUPERVISOR, ADMIN}), False, False),        # recommended
     "reopen_session":   (frozenset({SUPERVISOR, ADMIN}), False, False),        # approved (explicit, audited)
+    "open_session":     (frozenset({SUPERVISOR, ADMIN}), False, False),        # provisional
     "close_session":    (frozenset({SUPERVISOR, ADMIN}), False, False),        # provisional
     "manage_catalogue": (frozenset({SUPERVISOR, ADMIN}), False, False),        # recommended
     "manage_users":     (frozenset({ADMIN}), False, False),                    # recommended

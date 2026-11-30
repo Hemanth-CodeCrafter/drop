@@ -3,6 +3,7 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: backend
@@ -18,6 +19,7 @@ jobs:
           --health-cmd "pg_isready -U test -d drop_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
+      DROP_REQUIRE_POSTGRES: "1"
       DROP_TEST_DATABASE_URL: postgresql+psycopg://test:test@127.0.0.1:5432/drop_test
     steps:
       - uses: actions/checkout@v4
@@ -25,4 +27,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
-      - run: pytest -q
+      - run: pytest -q -ra
