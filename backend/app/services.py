@@ -39,8 +39,10 @@ def authorize_replay(db,actor,scope,payload):
     if scope == 'open_session':
         permit(db,actor,'open_session'); return
     action,ident,*rest=scope
-    if action == 'allocate':
+    if action in ('allocate','edit_equipment'):
         permit(db,actor,'allocate_equipment',ident); return
+    if action == 'resolve_workspace':
+        permit(db,actor,'generate',ident); return
     if action in ('generate','close','reopen'):
         permit(db,actor,action if action=='generate' else action+'_session',ident); return
     t=one(db,m.task,ident)
@@ -104,16 +106,66 @@ def session_transition(db,actor,key,sid,action,reason=None):
         result=change(db,m.work_session,sid,status='open',closed_at=None,closed_by=None)
     audit(db,actor,key,action+'_session',m.work_session,sid,s,result,reason); return result
 
+def equipment_values(p):
+    left=p['umi_left'].strip(); right=p['umi_right'].strip()
+    if not normalize_name(left) or not normalize_name(right) or normalize_name(left)==normalize_name(right):
+        fail('INVALID_REQUEST','Two distinct gripper identifiers required')
+    trinet=(p.get('trinet') or '').strip() or None
+    cards=p.get('sd_cards')
+    if cards is not None:
+        if any(not normalize_name(x) for x in cards): fail('INVALID_REQUEST','Blank SD card number')
+        cards=list(dict.fromkeys(x.strip() for x in cards))
+    return dict(prefix=p['prefix'],umi_left=left,umi_right=right,trinet=trinet,sd_cards=cards)
+
+def check_equipment_conflicts(db,sid,values,exclude=None):
+    def n(v): return normalize_name(v) if v else None
+    def pair(row): return {n(row['umi_left']),n(row['umi_right'])}-{None}
+    ids=pair(values); trinet=n(values['trinet'])
+    for existing in rows(db,select(m.allocation).where(m.allocation.c.session_id==sid)):
+        if existing['id']==exclude: continue
+        if existing['prefix']==values['prefix'] or ids.intersection(pair(existing)) or (trinet and trinet==n(existing['trinet'])):
+            fail('DATA_CONFLICT','Prefix or equipment already allocated in this session')
+        # Retain identity across component replacements, without reserving every
+        # old component independently. A prior full pair or Trinet is not a new allocation.
+        old_versions=rows(db,select(m.audit.c.old_state).where(m.audit.c.entity_type==m.allocation.name,m.audit.c.entity_id==existing['id'],m.audit.c.action=='edit_equipment'))
+        for v in old_versions:
+            old=v['old_state']
+            if old and (ids==pair(old) or (trinet and trinet==n(old['trinet']))):
+                fail('DATA_CONFLICT','Equipment was already assigned in this session; edit the existing allocation')
+
 def create_allocation(db,actor,key,sid,p):
     session=one(db,m.work_session,sid,True); permit(db,actor,'allocate_equipment',sid)
     if session['status']!='open': fail('SESSION_CLOSED','Session is closed')
-    left=p['umi_left'].strip(); right=p['umi_right'].strip()
-    if not left or not right or left==right: fail('INVALID_REQUEST','Two distinct gripper identifiers required')
-    # A physical gripper must not be registered under multiple letters in this session.
-    for existing in rows(db,select(m.allocation).where(m.allocation.c.session_id==sid)):
-        if existing['prefix']==p['prefix'] or {left,right}.intersection({existing['umi_left'],existing['umi_right']}): fail('DATA_CONFLICT','Prefix or equipment already allocated')
-    result=add(db,m.allocation,session_id=sid,prefix=p['prefix'],umi_left=left,umi_right=right,trinet=p.get('trinet'),sd_cards=p.get('sd_cards'))
+    values=equipment_values(p); check_equipment_conflicts(db,sid,values)
+    result=add(db,m.allocation,session_id=sid,**values)
     audit(db,actor,key,'allocate',m.allocation,result['id'],None,result); return result
+
+def edit_allocation(db,actor,key,sid,gid,p):
+    execution_lock(db)
+    session=one(db,m.work_session,sid,True); permit(db,actor,'allocate_equipment',sid)
+    if session['status']!='open': fail('SESSION_CLOSED','Session is closed')
+    old=selected_allocation(db,sid,gid)
+    expected={k:old[k] for k in ('prefix','umi_left','umi_right','trinet','sd_cards')}
+    if p['expected']!=expected: fail('STALE_EQUIPMENT','Equipment was changed by another user; reload before editing')
+    values=equipment_values(p)
+    if not p['reason'].strip(): fail('INVALID_REQUEST','Equipment edit requires a reason')
+    if db.scalar(select(m.selection.c.id).where(m.selection.c.allocation_id==gid)) or db.scalar(select(m.attempt.c.id).join(m.task,m.task.c.id==m.attempt.c.task_id).where(m.task.c.allocation_id==gid,m.attempt.c.state==w.A_RUNNING).limit(1)):
+        fail('EQUIPMENT_BUSY','Finish or leave the selected task before changing equipment')
+    if old['prefix']!=values['prefix'] and (old['next_task_seq']!=1 or db.scalar(select(m.task.c.id).where(m.task.c.allocation_id==gid,m.task.c.first_started_at.is_not(None)).limit(1))):
+        fail('INVALID_STATE_TRANSITION','Task ID prefix is fixed after execution begins')
+    check_equipment_conflicts(db,sid,values,exclude=gid)
+    result=change(db,m.allocation,gid,**values)
+    audit(db,actor,key,'edit_equipment',m.allocation,gid,old,result,p['reason']); return result
+
+def equipment_suggestions(db,actor,sid):
+    session=read_session(db,actor,sid)
+    # Return configuration only, not prior operators, task IDs, or prefixes.
+    q=select(m.allocation.c.umi_left,m.allocation.c.umi_right,m.allocation.c.trinet,m.allocation.c.sd_cards).join(m.work_session,m.work_session.c.id==m.allocation.c.session_id).where(m.work_session.c.site_id==session['site_id'],m.allocation.c.umi_left.is_not(None),m.allocation.c.umi_right.is_not(None)).order_by(m.work_session.c.session_date.desc(),m.work_session.c.shift_start.desc(),m.allocation.c.id).limit(200)
+    result=[]; seen=set()
+    for item in rows(db,q):
+        k=json.dumps(item,sort_keys=True)
+        if k not in seen: result.append(item); seen.add(k)
+    return result[:100]
 
 def selected_allocation(db,sid,ident,verified=False):
     a=one(db,m.allocation,ident)
@@ -353,6 +405,9 @@ def task_command(db,actor,key,tid,action,p,attempt_id=None):
             for field in ('trinet','sd_cards'):
                 if equipment.get(field) is None: equipment[field]=allocation[field]
             device=dict(db.execute(insert(m.device).values(attempt_id=a['id'],**equipment).returning(m.device)).mappings().one())
+            audit(db,actor,key,'record_device',m.device,a['id'],None,device)
+        else:
+            device=add(db,m.device,attempt_id=a['id'],**{field:allocation[field] for field in ('umi_left','umi_right','trinet','sd_cards')})
             audit(db,actor,key,'record_device',m.device,a['id'],None,device)
     elif action=='delete':
         release_selection(db,actor,key,selection_for_task(db,tid),'Task deleted')

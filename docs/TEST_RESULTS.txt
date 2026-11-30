@@ -122,3 +122,10 @@ Strict standalone TypeScript check for client/types/generation-utils: passed.
 TSX/test syntax transpilation: passed (generation.tsx, workspace.tsx, generation.test.ts).
 Full npm run typecheck/build blocked by missing vite/client; npm test blocked by missing Vitest. npm install timed out (exit 124). No live PostgreSQL or full frontend verification.
 CI target: 126 backend + 33 frontend = 159 tests, no skips, plus typecheck/build. This is a target, not a passing result.
+
+Phase 3E.1 candidate (baseline fcbc221c9b9c01bc293f1a97a1650f257b841ff5)
+Local backend pytest -q -ra: 81 passed, 60 skipped in 1.83s; 141 collected, zero failures. No DROP_TEST_DATABASE_URL; PostgreSQL integration tests not run. Existing 126 backend tests preserved, 7 local + 8 PostgreSQL cases added.
+Alembic heads: 0006_workspace_equipment (single head). Full and incremental offline upgrade SQL generation: exit 0. No live migration executed.
+Strict standalone TypeScript check (types, client, dashboard-utils, generation-utils, format): exit 0. 16 TS/TSX source/test modules syntax transpiled with zero error diagnostics. Nine standalone Node assertions passed; not Vitest execution.
+npm install: timeout exit 124. npm run typecheck: exit 2, missing vite/client. npm test: exit 127, vitest not found. npm run build: exit 2, missing vite/client before Vite. Full React typecheck, Vitest and production build NOT verified locally.
+CI target: 141 backend + 42 frontend = 183 tests, no skips/failures, successful full typecheck and build. Browser/live Supabase/pilot verification deferred.

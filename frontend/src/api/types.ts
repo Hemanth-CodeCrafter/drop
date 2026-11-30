@@ -12,7 +12,7 @@ export interface WorkSession {id:UUID; session_date:string; site_id:UUID;shift_i
 export interface Gripper {id:UUID;session_id:UUID;prefix:string;umi_left:string|null;umi_right:string|null;trinet:string|null;sd_cards:string[]|null;next_task_seq:number}
 export interface Task {id:UUID;session_id:UUID;allocation_id:UUID;environment_id:UUID;workstation_id:UUID|null;operation_id:UUID;status:TaskStatus;title_body:string;task_prefix:string|null;task_seq:number|null;first_started_at:string|null}
 export interface SelectionNotice {code:'PREVIOUS_TASK_ABORTED'|'PREVIOUS_SELECTION_RELEASED'|'TASK_ABORTED'|'SELECTION_RELEASED';task_uuid:UUID;title?:string;returned_to_available:boolean;message:string}
-export interface TaskDetail extends Task {title:string;task_id:string|null;selection_id:UUID|null;selected_by_me:boolean;provisional_task_id:string|null;provisional_title:string|null;available_to_pick:boolean;notice?:SelectionNotice|null;gripper_allocation:Gripper;attempts:(Attempt & {elapsed_seconds:number|null;device:unknown})[];effective_attempt_number:number|null;server_time:string;materials:{name_display:string;role_key:string|null;position:number}[]}
+export interface TaskDetail extends Task {title:string;task_id:string|null;selection_id:UUID|null;selected_by_me:boolean;provisional_task_id:string|null;provisional_title:string|null;available_to_pick:boolean;notice?:SelectionNotice|null;gripper_allocation:Gripper;attempts:(Attempt & {elapsed_seconds:number|null;device:(EquipmentConfiguration & {attempt_id:UUID})|null})[];effective_attempt_number:number|null;server_time:string;materials:{name_display:string;role_key:string|null;position:number}[]}
 export interface SiteCatalogue {environment:Named[];workstation:(Named & {environment_id:UUID})[];shift:Catalogue['shift']}
 export interface SessionFilters {site_id?:UUID;session_date?:string;shift_id?:UUID}
 export interface TaskFilters {status?:TaskStatus;search?:string;environment_id?:UUID;workstation_id?:UUID}
@@ -24,3 +24,10 @@ export interface PlannedTask {operation_code:string;pattern:string;materials:[st
 export interface SkippedTask {task:PlannedTask;reason:string}
 export interface GenerationPreview {created:PlannedTask[];skipped:SkippedTask[];collapsed_inputs:string[]}
 export interface GenerationBatch {batch:{id:UUID;created_count:number;skipped_count:number};tasks:Task[];skipped:SkippedTask[];collapsed_inputs:string[]}
+
+// Phase 3E.1: configuration snapshots never include the previous session's prefix.
+export type EquipmentConfiguration=Pick<Gripper,'umi_left'|'umi_right'|'trinet'|'sd_cards'>;
+export type EquipmentSnapshot=EquipmentConfiguration & Pick<Gripper,'prefix'>;
+export interface EquipmentEditInput extends EquipmentInput {reason:string;expected:EquipmentSnapshot}
+export interface WorkspaceNames {environment_name:string;workstation_name:string|null}
+export interface ResolvedWorkspace {environment:Named;workstation:(Named & {environment_id:UUID})|null}

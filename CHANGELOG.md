@@ -87,3 +87,9 @@ See `docs/PHASE23_REPORT.md` for approved requirements, API contract, migration,
 - Server-side non-mutating preview, atomic preset creation on confirmation, idempotent generation and normalized operation-name duplicate protection across presets and cross-equipment repeats.
 - Existing endpoints, migrations, runtime restrictions and regression tests retained; only operation/role INSERT grants added.
 - Added 13 backend and 13 frontend test cases. Local backend: 74 passed, 52 skipped; full CI target 126 backend + 33 frontend.
+
+## Phase 3E.1 — flexible workspace and equipment candidate
+- Baseline: uploaded main commit `fcbc221c9b9c01bc293f1a97a1650f257b841ff5`, containing revised Phase 3E.
+- Free-text environment/workstation entry with server-normalized session-scoped resolution, separate physical equipment/prefix form, previous equipment suggestions, stale-safe audited corrections and attempt snapshots.
+- New additive migration `0006_workspace_equipment`; previous five unchanged. Narrow allocation-column update permissions with defensive trigger, no new general catalogue privilege.
+- Backend 81 passed locally, 60 PostgreSQL tests skipped; 141 backend + 42 frontend tests expected on CI. Standalone strict TypeScript and nine Node assertions passed. Full frontend tests/typecheck/build blocked locally by unavailable npm dependencies. No files removed.

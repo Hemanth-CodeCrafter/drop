@@ -88,6 +88,24 @@ class StationInput(SiteInput):
 class ShiftInput(EnvironmentInput):
     start_time:time
     end_time:time
+class WorkspaceInput(Input):
+    environment_name:Name
+    workstation_name:Name|None=None
+class EquipmentSnapshot(Input):
+    prefix:str=Field(pattern=r'^[A-Z]{1,8}$')
+    # Exact stored values, including legacy blanks, are accepted for stale-write detection.
+    umi_left:str|None
+    umi_right:str|None
+    trinet:str|None
+    sd_cards:list[str]|None
+class EquipmentEdit(Input):
+    prefix:str=Field(pattern=r'^[A-Z]{1,8}$')
+    umi_left:Name
+    umi_right:Name
+    trinet:Name|None=None
+    sd_cards:list[Name]|None=Field(default=None,max_length=30)
+    reason:str=Field(min_length=1,max_length=2000)
+    expected:EquipmentSnapshot
 class SessionInput(Input):
     session_date:date
     site_id:UUID
@@ -177,6 +195,14 @@ def grippers(sid:UUID,db:DB,actor:Actor):
 @app.post('/api/v1/sessions/{sid}/grippers')
 def create_gripper(sid:UUID,p:AllocationInput,db:DB,actor:Actor,key:Key):
     data=p.model_dump(); return s.command(db,actor,key,['allocate',sid],data,lambda:s.create_allocation(db,actor,key,sid,data))
+@app.post('/api/v1/sessions/{sid}/workspace')
+def resolve_workspace(sid:UUID,p:WorkspaceInput,db:DB,actor:Actor,key:Key):
+    data=p.model_dump(); return s.command(db,actor,key,['resolve_workspace',sid],data,lambda:d.resolve_workspace(db,actor,key,sid,data))
+@app.post('/api/v1/sessions/{sid}/grippers/{gid}/edit')
+def edit_gripper(sid:UUID,gid:UUID,p:EquipmentEdit,db:DB,actor:Actor,key:Key):
+    data=p.model_dump(); return s.command(db,actor,key,['edit_equipment',sid,gid],data,lambda:s.edit_allocation(db,actor,key,sid,gid,data))
+@app.get('/api/v1/sessions/{sid}/equipment-suggestions')
+def equipment_suggestions(sid:UUID,db:DB,actor:Actor): return s.equipment_suggestions(db,actor,sid)
 def generation_payload(p):
     data=p.model_dump()
     if data['custom_operation'] is None: data.pop('custom_operation')

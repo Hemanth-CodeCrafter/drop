@@ -1,4 +1,4 @@
-import type {Catalogue,GenerationInput} from '../api/types';
+import type {Catalogue,GenerationInput,SiteCatalogue,WorkspaceNames} from '../api/types';
 export function materialLines(text:string):string[]{return text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)}
 export function operationRoles(catalogue:Catalogue,operationId:string){return catalogue.operation_roles.filter(r=>r.operation_id===operationId).sort((a,b)=>a.position-b.position).map(r=>r.role_key)}
 export function generationInput(allocation:string,environment:string,station:string,operation:Catalogue['operation'][number],roles:string[],text:string,roleText:Record<string,string>):GenerationInput{
@@ -28,4 +28,17 @@ export function customError(body:GenerationInput):string|null{
  if(!op.name||Array.from(op.name).length>200)return 'Enter a task type of 1–200 characters.';
  if(op.pattern==='roles'&&(op.role_keys.length<2||op.role_keys.length>30||new Set(op.role_keys).size!==op.role_keys.length||op.role_keys.some(r=>!(/^[a-z][a-z0-9_]{0,63}$/).test(r)||['operation','materials','workstation'].includes(r))))return 'Use distinct role names (letters, digits, underscores; no reserved names).';
  return inputError(body,{id:'',active:true,code:'',name:op.name,pattern:op.pattern,group_size:2,title_template:op.title_template??'{operation} {materials}'});
+}
+
+// Suggestions are convenience only; the server owns normalization and identity.
+export function workspaceNames(environment:string,workstation:string):WorkspaceNames{return {environment_name:environment.trim(),workstation_name:workstation.trim()||null}}
+export function workspaceNameError(names:WorkspaceNames):string|null{
+ if(!names.environment_name)return 'Enter an environment.';
+ if([names.environment_name,names.workstation_name??''].some(x=>Array.from(x).length>200||x.includes('\0')))return 'Workspace names must contain at most 200 characters and no null character.';
+ return null;
+}
+export function workspaceNameKey(name:string):string{return name.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()}
+export function workstationSuggestions(catalogue:SiteCatalogue,environmentName:string):string[]{
+ const ids=new Set(catalogue.environment.filter(e=>e.active&&workspaceNameKey(e.name)===workspaceNameKey(environmentName)).map(e=>e.id));
+ return [...new Set(catalogue.workstation.filter(w=>w.active&&ids.has(w.environment_id)).map(w=>w.name))].sort();
 }
