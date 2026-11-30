@@ -55,7 +55,12 @@ For an existing database: backup and rehearse restore, stop writers, finish or e
 
 Use separate migration owner and restricted runtime credentials (`MIGRATION_DATABASE_URL`, `DATABASE_URL`). Verify inherited permissions, private schema/Data API exposure, TLS, rate limits, live Supabase JWT key rotation and backup recovery before production. Keep secrets out of Git and browser bundles. No production deployment yet.
 
-Site creation by supervisors and administrators is implemented in Phase 3D. Dashboard generation and execution UI, operator-visible abort notifications, reporting, and browser tests remain upcoming. See the current report for provisional policies and detailed handoff.
+Site creation by supervisors and administrators is implemented in Phase 3D. Dashboard generation is implemented in Phase 3E; execution UI, operator-visible abort notifications, reporting, and browser tests remain upcoming. See the current report for provisional policies and detailed handoff.
 
 ## Phase 3D dashboard candidate
 Apply `alembic upgrade head` to the database and reapply `backend/scripts/runtime_grants.sql` as migration owner. Three exact tracker site labels are seeded by migration 0005. Optionally apply `backend/scripts/tracker_shift_seed.sql` after confirming shifts, or configure site-specific shifts from the dashboard. Existing administrator-provisioned accounts and session assignments are required; no auth bypass. See `docs/PHASE3D_REPORT.md` for new API behavior, test results and rollout limitations.
+
+### Phase 3E task generation (revised combined release)
+Select an open working session and equipment, then an environment and optional workstation. Type any operation name or reuse a saved preset. Choose individual materials, two-item combinations or named roles independently. Enter one material per line (or one list per role), optionally customize the title with supported placeholders, preview server-calculated results and confirm. The server saves new operation presets only during confirmation and rechecks duplicates by normalized operation name across presets. A different operation is a different task. Successful confirmation clears material inputs and refreshes the dashboard. Existing operation-ID clients remain supported. Execution controls remain deferred to Phase 3F.
+
+No new schema migration; reapply `backend/scripts/runtime_grants.sql` as migration owner before running revised API against a restricted runtime account. Only INSERT access to operation and operation_role is added. Existing authentication, assignment requirements and site-management permissions remain intact. See `docs/PHASE3E_REPORT.md` for limitations and test results.

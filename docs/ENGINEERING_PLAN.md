@@ -35,3 +35,6 @@ GitHub Actions: lint, types, backend tests with Postgres service, frontend tests
 Pilot: Cloudflare static + Render Free + Supabase Free (Singapore), Data API off, off-site encrypted nightly dumps. Free tiers are pilot-only (sleep, pause, no backups).
 ## 12. Milestones
 Follow master prompt phases 1-12; Phase 3 onward is blocked on decisions #1, #2, #5 and #19 (site scope).
+
+## Phase 3E revised milestone
+Combine dashboard preview/confirmation with dynamic operation names, independently selected material patterns, named roles and optional title templates. Continue using the existing server generation engine, session-level duplicate serialization and completion-based numbering. Next: Phase 3F execution UI, Phase 3G history, deferred 3C authentication, 3H end-to-end checks. See current phase reports for superseding lifecycle decisions.

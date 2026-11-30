@@ -1,10 +1,10 @@
-import type {Me,Catalogue,WorkSession,Gripper,Task,TaskDetail,Named,SiteCatalogue,SessionFilters,TaskFilters,SessionSummary,EquipmentInput} from './types';
+import type {Me,Catalogue,WorkSession,Gripper,Task,TaskDetail,Named,SiteCatalogue,SessionFilters,TaskFilters,SessionSummary,EquipmentInput,GenerationInput,GenerationPreview,GenerationBatch} from './types';
 export class ApiError extends Error {constructor(public status:number,public code:string,message:string){super(message);this.name='ApiError'}}
 export function createApi(base:string,getToken:()=>Promise<string|null>,transport:typeof fetch=fetch){
  const root=base.replace(/\/+$/,'');
- async function request<T>(path:string,signal?:AbortSignal,method?:'POST',key?:string,body?:unknown):Promise<T>{
+ async function request<T>(path:string,signal?:AbortSignal,method?:'POST',key?:string,body?:unknown,readOnlyPost=false):Promise<T>{
   const token=await getToken(); if(!token)throw new ApiError(401,'AUTH_REQUIRED','Sign in required.');
-  if(method&&(!key||!key.trim()))throw new ApiError(400,'INVALID_REQUEST','Idempotency key required.');
+  if(method&&!readOnlyPost&&(!key||!key.trim()))throw new ApiError(400,'INVALID_REQUEST','Idempotency key required.');
   const headers:Record<string,string>={Authorization:`Bearer ${token}`,Accept:'application/json'};
   if(method&&key)headers['Idempotency-Key']=key;
   if(body!==undefined)headers['Content-Type']='application/json';
@@ -25,6 +25,8 @@ export function createApi(base:string,getToken:()=>Promise<string|null>,transpor
   createShift:(site_id:string,name:string,start_time:string,end_time:string,key:string)=>post<Named>('/shifts',key,{site_id,name,start_time,end_time}),
   openSession:(site_id:string,shift_id:string,session_date:string,key:string)=>post<WorkSession>('/sessions',key,{site_id,shift_id,session_date}),
   createEquipment:(sid:string,body:EquipmentInput,key:string)=>post<Gripper>(`/sessions/${id(sid)}/grippers`,key,body),
+  previewGeneration:(sid:string,body:GenerationInput,signal?:AbortSignal)=>request<GenerationPreview>(`/sessions/${id(sid)}/generation-previews`,signal,'POST',undefined,body,true),
+  generateBatch:(sid:string,body:GenerationInput,key:string)=>post<GenerationBatch>(`/sessions/${id(sid)}/generation-batches`,key,body),
   pickTask:(tid:string,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/pick`,signal,'POST',key),
   leaveTask:(tid:string,selectionId:string,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/leave`,signal,'POST',key,{selection_id:selectionId}),
   startTask:(tid:string,allocationId:string,selectionId:string,allocatedSeconds:number|null,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/start`,signal,'POST',key,{allocation_id:allocationId,selection_id:selectionId,allocated_seconds:allocatedSeconds})};

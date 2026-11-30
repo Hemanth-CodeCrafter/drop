@@ -113,3 +113,12 @@ Strict dependency-free TypeScript check (client, types, dashboard-utils, format)
 TypeScript/TSX syntax transpilation: 12 modules, zero error diagnostics.
 Full npm run typecheck: blocked by missing vite/client types. npm test: vitest missing. npm run build: blocked by missing vite/client types before Vite execution. npm install timed out; full frontend checks not verified locally.
 Static comparison: all 42 original PostgreSQL test functions retained, six added; no main API route or frontend client method removed. Runtime grants preserve original statements and add catalogue INSERT only.
+
+Phase 3E revised combined release (latest uploaded merged main)
+Baseline user-confirmed GitHub results: 113 backend + 20 frontend passed.
+Fresh local pytest -q -ra: 74 passed, 52 skipped (2.05s); no DROP_TEST_DATABASE_URL. No failures.
+Single migration head 0005_dashboard_catalogue; offline Alembic upgrade SQL generation exit 0.
+Strict standalone TypeScript check for client/types/generation-utils: passed.
+TSX/test syntax transpilation: passed (generation.tsx, workspace.tsx, generation.test.ts).
+Full npm run typecheck/build blocked by missing vite/client; npm test blocked by missing Vitest. npm install timed out (exit 124). No live PostgreSQL or full frontend verification.
+CI target: 126 backend + 33 frontend = 159 tests, no skips, plus typecheck/build. This is a target, not a passing result.
