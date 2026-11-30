@@ -2,7 +2,7 @@ import type {Me,Catalogue,WorkSession,Gripper,Task,TaskDetail,Named,SiteCatalogu
 export class ApiError extends Error {constructor(public status:number,public code:string,message:string){super(message);this.name='ApiError'}}
 export function createApi(base:string,getToken:()=>Promise<string|null>,transport:typeof fetch=fetch){
  const root=base.replace(/\/+$/,'');
- async function request<T>(path:string,signal?:AbortSignal,method?:'POST',key?:string,body?:unknown,readOnlyPost=false):Promise<T>{
+ async function request<T>(path:string,signal?:AbortSignal,method?:'POST'|'DELETE',key?:string,body?:unknown,readOnlyPost=false):Promise<T>{
   const token=await getToken(); if(!token)throw new ApiError(401,'AUTH_REQUIRED','Sign in required.');
   if(method&&!readOnlyPost&&(!key||!key.trim()))throw new ApiError(400,'INVALID_REQUEST','Idempotency key required.');
   const headers:Record<string,string>={Authorization:`Bearer ${token}`,Accept:'application/json'};
@@ -30,6 +30,10 @@ export function createApi(base:string,getToken:()=>Promise<string|null>,transpor
   resolveWorkspace:(sid:string,body:WorkspaceNames,key:string)=>post<ResolvedWorkspace>(`/sessions/${id(sid)}/workspace`,key,body),
   previewGeneration:(sid:string,body:GenerationInput,signal?:AbortSignal)=>request<GenerationPreview>(`/sessions/${id(sid)}/generation-previews`,signal,'POST',undefined,body,true),
   generateBatch:(sid:string,body:GenerationInput,key:string)=>post<GenerationBatch>(`/sessions/${id(sid)}/generation-batches`,key,body),
+  finishAttempt:(aid:string,selectionId:string,key:string)=>post<TaskDetail>(`/attempts/${id(aid)}/finish`,key,{selection_id:selectionId}),
+  completeAttempt:(aid:string,selectionId:string,cycles:number,capturedMinutes:number,key:string)=>post<TaskDetail>(`/attempts/${id(aid)}/complete`,key,{selection_id:selectionId,cycles,captured_minutes:capturedMinutes}),
+  retakeTask:(tid:string,allocationId:string,expectedLast:number,key:string)=>post<TaskDetail>(`/tasks/${id(tid)}/retake`,key,{allocation_id:allocationId,expected_last:expectedLast}),
+  deleteTask:(tid:string,key:string)=>request<TaskDetail>(`/tasks/${id(tid)}`,undefined,'DELETE',key),
   pickTask:(tid:string,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/pick`,signal,'POST',key),
   leaveTask:(tid:string,selectionId:string,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/leave`,signal,'POST',key,{selection_id:selectionId}),
   startTask:(tid:string,allocationId:string,selectionId:string,allocatedSeconds:number|null,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/start`,signal,'POST',key,{allocation_id:allocationId,selection_id:selectionId,allocated_seconds:allocatedSeconds})};

@@ -3,7 +3,7 @@ import os
 from datetime import date,time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-from uuid import uuid4
+from uuid import UUID,uuid4
 import pytest
 from sqlalchemy import create_engine, select, insert, func, text
 from sqlalchemy.exc import IntegrityError, DBAPIError
@@ -44,7 +44,7 @@ def pg():
             bid=uuid4(); tid=uuid4(); stamp=s.now(db)
             db.execute(insert(old_batch).values(id=bid,session_id=session['id'],environment_id=env['id'],operation_id=op['id'],requested_by=actor['id'],request_key='baseline',created_count=1,skipped_count=0))
             db.execute(insert(old_task).values(id=tid,session_id=session['id'],batch_id=bid,environment_id=env['id'],operation_id=op['id'],status='completed',title_body='Sorting Cup',signature='legacy',signature_hash=sha256(b'legacy').hexdigest(),task_prefix='A',task_seq=1,first_started_at=stamp))
-            s.add(db,m.attempt,task_id=tid,attempt_number=1,requested_by=actor['id'],performer_id=actor['id'],state='completed',allocated_seconds=180,started_at=stamp,ended_at=stamp,cycles=5)
+            s.add(db,Table('task_attempt',md,autoload_with=db),id=uuid4(),task_id=tid,attempt_number=1,requested_by=actor['id'],performer_id=actor['id'],state='completed',allocated_seconds=180,started_at=stamp,ended_at=stamp,cycles=5)
             s.change(db,m.work_session,session['id'],next_task_seq=2)
         alembic.upgrade(cfg,'head')
     finally:
@@ -249,7 +249,11 @@ def test_runtime_privilege_allowlist(pg,setup):
         started=s.command(db,actor,'grant-s',['start',tid,None],start_data,lambda:s.task_command(db,actor,'grant-s',tid,'start',start_data))
         assert started['task_id'] is None and started['provisional_task_id']=='A-01'
         aid=UUID(started['attempts'][0]['id'])
-        done=s.command(db,actor,'grant-c',['complete',tid,aid],{},lambda:s.task_command(db,actor,'grant-c',tid,'complete',{},aid))
+        finish_data={'selection_id':UUID(chosen['selection_id'])}
+        finished=s.command(db,actor,'grant-f',['finish',tid,aid],finish_data,lambda:s.task_command(db,actor,'grant-f',tid,'finish',finish_data,aid))
+        assert finished['attempts'][0]['finished_at'] and finished['task_id'] is None
+        complete_data=finish_data|{'cycles':8,'captured_minutes':2}
+        done=s.command(db,actor,'grant-c',['complete',tid,aid],complete_data,lambda:s.task_command(db,actor,'grant-c',tid,'complete',complete_data,aid))
         assert done['status']=='completed'
         custom={k:v for k,v in p.items() if k!='operation_id'}|{'materials':[],'role_materials':{'top':['Cup'],'base':['Tray']},'custom_operation':{'name':'Runtime stacking '+uuid4().hex,'pattern':'roles','role_keys':['top','base']}}
         custom_result=s.command(db,actor,'grant-custom',['generate',sid],custom,lambda:s.generate_batch(db,actor,'grant-custom',sid,custom))
@@ -305,7 +309,7 @@ def test_authenticated_api_lifecycle(pg,setup,signed_tokens,monkeypatch):
 
 def test_migration_preserves_existing_task(pg):
     with pg.begin() as db:
-        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0006_workspace_equipment'
+        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0007_execution_finish'
         tid=db.scalar(select(m.task.c.id).join(m.batch,m.batch.c.id==m.task.c.batch_id).join(m.user,m.user.c.id==m.batch.c.requested_by).where(m.user.c.operator_code=='migration-baseline'))
         task=s.detail(db,tid)
         assert task['task_id']=='A-01' and task['status']=='completed' and task['title_body']=='Sorting Cup'
@@ -1097,3 +1101,53 @@ def test_equipment_suggestions_and_new_commands_enforce_session_access(pg,setup,
     with pg.begin() as db: db.execute(delete(m.assignment).where(m.assignment.c.session_id==sid,m.assignment.c.user_id==user['id']))
     assert client.post(base+'/workspace',json=workspace,headers=hdr('workspace')).status_code==403
     assert client.post(base+f'/grippers/{gid}/edit',json=edit,headers=hdr('edit')).status_code==403
+
+# Phase 3F: Finish is not confirmation; selection and counter remain reserved.
+def test_finish_freezes_elapsed_and_confirmation_assigns_id(pg,setup):
+    a,b,sid,p=setup
+    tid=UUID(gen(pg,a,sid,p,'finish-g')['tasks'][0]['id'])
+    started=cmd(pg,a,tid,'start',{'allocated_seconds':260},'finish-start')
+    aid=UUID(started['attempts'][0]['id']); token=UUID(started['selection_id'])
+    with pytest.raises(DomainError):
+        cmd(pg,a,tid,'complete',{'selection_id':token,'cycles':8,'captured_minutes':4},'early-confirm',aid)
+    finished=cmd(pg,a,tid,'finish',{'selection_id':token},'finish',aid)
+    assert finished['task_id'] is None and finished['status']=='in_progress' and finished['selected_by_me']
+    assert finished['attempts'][0]['finished_at'] and finished['attempts'][0]['ended_at'] is None
+    repeated=cmd(pg,a,tid,'finish',{'selection_id':token},'finish-again',aid)
+    assert repeated['attempts'][0]['finished_at']==finished['attempts'][0]['finished_at']
+    done=cmd(pg,a,tid,'complete',{'selection_id':token,'cycles':8,'captured_minutes':4},'confirm',aid)
+    assert done['task_id']=='A-01' and done['attempts'][0]['ended_at']==finished['attempts'][0]['finished_at']
+    assert done['attempts'][0]['elapsed_seconds']==finished['attempts'][0]['elapsed_seconds']
+    assert float(done['attempts'][0]['captured_minutes'])==4 and done['attempts'][0]['cycles']==8
+
+
+def test_switch_after_finish_releases_provisional_and_rejects_stale_confirmation(pg,setup):
+    a,b,sid,p=setup
+    t1,t2=[UUID(x['id']) for x in gen(pg,a,sid,p,'g')['tasks']]
+    started=cmd(pg,a,t1,'start',{'allocated_seconds':205},'s'); aid=UUID(started['attempts'][0]['id']); token=UUID(started['selection_id'])
+    finished=cmd(pg,a,t1,'finish',{'selection_id':token},'f',aid)
+    selected=pick(pg,a,t2,'next'); assert selected['provisional_task_id']=='A-01' and selected['notice']['code']=='PREVIOUS_TASK_ABORTED'
+    with pytest.raises(DomainError):cmd(pg,a,t1,'complete',{'selection_id':token,'cycles':8,'captured_minutes':3},'stale',aid)
+    with pg.begin() as db:
+        old=s.detail(db,t1,a); assert old['status']=='incomplete' and old['task_id'] is None and old['attempts'][0]['state']=='aborted'
+        from datetime import datetime
+        assert old['attempts'][0]['ended_at']==datetime.fromisoformat(finished['attempts'][0]['finished_at'])
+
+
+def test_retake_timer_edit_and_abort_after_finish_preserves_effective_result(pg,setup):
+    a,b,sid,p=setup
+    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); start=cmd(pg,a,tid,'start',{'allocated_seconds':240},'s')
+    cmd(pg,a,tid,'complete',{'cycles':8,'captured_minutes':4},'c',UUID(start['attempts'][0]['id']))
+    cmd(pg,a,tid,'retake',{'expected_last':1},'r'); started=cmd(pg,a,tid,'start',{'allocated_seconds':225},'rs')
+    aid=UUID(started['attempts'][-1]['id']); token=UUID(started['selection_id'])
+    assert started['attempts'][-1]['allocated_seconds']==225
+    cmd(pg,a,tid,'finish',{'selection_id':token},'rf',aid)
+    aborted=leave(pg,a,tid,token,'rl'); assert aborted['task_id']=='A-01' and aborted['effective_attempt_number']==1 and aborted['status']=='completed'
+
+
+def test_finish_rejects_stale_selection_and_other_actor(pg,setup):
+    a,b,sid,p=setup
+    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); started=cmd(pg,a,tid,'start',{'allocated_seconds':240},'s')
+    aid=UUID(started['attempts'][0]['id']); token=UUID(started['selection_id'])
+    with pytest.raises(DomainError):cmd(pg,a,tid,'finish',{'selection_id':uuid4()},'stale',aid)
+    with pytest.raises(DomainError):cmd(pg,b,tid,'finish',{'selection_id':token},'other',aid)

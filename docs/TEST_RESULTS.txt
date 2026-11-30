@@ -129,3 +129,79 @@ Alembic heads: 0006_workspace_equipment (single head). Full and incremental offl
 Strict standalone TypeScript check (types, client, dashboard-utils, generation-utils, format): exit 0. 16 TS/TSX source/test modules syntax transpiled with zero error diagnostics. Nine standalone Node assertions passed; not Vitest execution.
 npm install: timeout exit 124. npm run typecheck: exit 2, missing vite/client. npm test: exit 127, vitest not found. npm run build: exit 2, missing vite/client before Vite. Full React typecheck, Vitest and production build NOT verified locally.
 CI target: 141 backend + 42 frontend = 183 tests, no skips/failures, successful full typecheck and build. Browser/live Supabase/pilot verification deferred.
+
+
+Phase 3F candidate (baseline d8745c1):
+........................................................................ [ 48%]
+....ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.... [ 97%]
+...                                                                      [100%]
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_postgres.py:98: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:104: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:108: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:120: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:128: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:136: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:145: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:155: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:167: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:178: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:191: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:206: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:217: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:269: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:310: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:318: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:334: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:344: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:353: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:361: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:369: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:384: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:406: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:420: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:430: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:443: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:452: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:460: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:482: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:491: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:504: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:534: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:552: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:582: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:597: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:614: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:634: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:651: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:669: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:684: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:704: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:721: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:735: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:739: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:760: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:778: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:789: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:805: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:822: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:843: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:860: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:871: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:903: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:942: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:958: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:976: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:998: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:1020: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:1050: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:1068: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:1106: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:1124: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:1137: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+SKIPPED [1] tests/test_postgres.py:1148: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed
+83 passed, 64 skipped in 1.98s
+
+Alembic head 0007_execution_finish; full/incremental offline SQL generated.
+Strict standalone tsc passed; 20 TS/TSX syntax checks passed; 11 standalone Node assertion scenarios passed.
+npm install timed out (124). Full typecheck/build blocked: missing vite/client. Vitest unavailable. No browser/live PostgreSQL verification. CI target 147 backend + 53 frontend = 200.

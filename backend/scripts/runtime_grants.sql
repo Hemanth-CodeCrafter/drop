@@ -29,3 +29,5 @@ GRANT INSERT ON "drop".operation, "drop".operation_role TO drop_runtime;
 -- Session and allocation UUIDs remain immutable to runtime.
 REVOKE UPDATE (id, session_id) ON "drop".gripper_allocation FROM drop_runtime;
 GRANT UPDATE (prefix, umi_left, umi_right, trinet, sd_cards) ON "drop".gripper_allocation TO drop_runtime;
+-- Phase 3F: finish timestamp and prepared retake duration, guarded by revision 0007.
+GRANT UPDATE (finished_at, allocated_seconds) ON "drop".task_attempt TO drop_runtime;
