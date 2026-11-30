@@ -1,0 +1,13 @@
+// Handwritten subset of Phase 2.2 response contracts; not generated OpenAPI types.
+export type UUID=string;
+export type Role='operator'|'supervisor'|'administrator';
+export type TaskStatus='pending'|'in_progress'|'completed'|'incomplete'|'retake_ready'|'voided'|'deleted';
+export interface User {id:UUID; operator_code:string; display_name:string; role:Role; is_active:boolean}
+export interface Attempt {id:UUID; task_id:UUID; performer_id:UUID|null; attempt_number:number; state:'not_started'|'in_progress'|'completed'|'aborted'; allocated_seconds:number; started_at:string|null; ended_at:string|null; cycles:number|null; captured_minutes:number|string|null; invalid:boolean}
+export interface Me {user:User; running_attempt:Attempt|null; server_time:string}
+export interface Named {id:UUID; name:string; active:boolean}
+export interface Catalogue {site:Named[]; shift:(Named & {start_time:string;end_time:string})[]; environment:Named[]; workstation:(Named & {environment_id:UUID})[]; operation:(Named & {code:string;pattern:'single'|'group'|'roles';group_size:number|null;title_template:string})[]; operation_roles:{operation_id:UUID;role_key:string;position:number}[]}
+export interface WorkSession {id:UUID; session_date:string; site_id:UUID;shift_id:UUID;status:'open'|'closed';timezone:string;shift_start:string;shift_end:string}
+export interface Gripper {id:UUID;session_id:UUID;prefix:string;umi_left:string|null;umi_right:string|null;next_task_seq:number}
+export interface Task {id:UUID;session_id:UUID;allocation_id:UUID;environment_id:UUID;workstation_id:UUID|null;operation_id:UUID;status:TaskStatus;title_body:string;task_prefix:string|null;task_seq:number|null;first_started_at:string|null}
+export interface TaskDetail extends Task {title:string;task_id:string|null;gripper_allocation:Gripper;attempts:(Attempt & {elapsed_seconds:number|null;device:unknown})[];effective_attempt_number:number|null;server_time:string;materials:{name_display:string;role_key:string|null;position:number}[]}

@@ -47,3 +47,6 @@ Create `phase-2.2-gripper-identity` from verified Phase 2.1 main. Copy update-on
 For existing data: backup and rehearse restore, stop writers, test staging upgrade, run `alembic upgrade head` as owner, then apply `scripts/runtime_grants.sql`. Old revisions 0001 and 0002 unchanged. Revision 0003 preserves IDs, title snapshots, attempts, counters and audit. Legacy physical equipment is not inferred: owner must verify before assigning it to old allocations; unknown equipment blocks new work in those allocations. Do not reset a live database. `docs/phase22_upgrade.sql` is an offline SQL preview.
 
 Use separate migration owner and restricted runtime credentials (`MIGRATION_DATABASE_URL`, `DATABASE_URL`). Verify inherited role grants, Supabase Data API exposure, TLS/network, rate limits, live Supabase JWT key rotation and backups before production. Keep secrets outside GitHub and browser bundles. No frontend or production deployment yet.
+
+## Phase 3B frontend foundation
+Read-only frontend candidate in `frontend/`; see `frontend/README.md` and `docs/PHASE3B_REPORT.md`. Existing backend and migrations unchanged. Phase 2.2 GitHub baseline reported by user: 87 passed. Separate DROP frontend workflow installs dependencies, typechecks, runs Vitest and builds. Full frontend execution pending CI. The historical backend-only notes above describe Phase 2.2.

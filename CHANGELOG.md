@@ -24,3 +24,9 @@ Baseline Phase 2.1 full archive; user reported 75 passing tests on GitHub. Direc
 - `docs/phase22_upgrade.sql`
 
 No tracked files removed. Existing migrations, CI workflow and historical reports unchanged. See prior Phase 2.1 report for previous release changes.
+
+## Phase 3B — frontend foundation candidate
+- Added `frontend/` (React/TypeScript/Vite/Tailwind, Supabase auth, read-only gripper-aware workspace, API client and tests).
+- Added `.github/workflows/frontend.yml`, `docs/PHASE3B_REPORT.md`.
+- Updated `.gitignore`, `README.md`, `CHANGELOG.md`.
+- Backend and old migrations unchanged; no removed files. Full frontend dependency installation/build pending CI.
