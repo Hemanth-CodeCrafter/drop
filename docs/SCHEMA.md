@@ -1,3 +1,5 @@
+> **Phase 2.2 precedence:** the earlier session-wide prefix/counter and duplicate scope are superseded by the approved session-scoped gripper allocation identity and per-allocation sequence. See [PHASE22_REPORT.md](PHASE22_REPORT.md) for the current business decisions, schema/API changes, migration policy and unresolved items. The remainder of this document preserves earlier planning context.
+
 # DROP: database schema design (historical draft v2)
 
 > Historical design, not the authoritative deployed schema. The frozen `0001_foundation.py` and additive `0002_batch_integrity.py` migrations, `backend/app/models.py`, and the Phase 2/2.1 reports define the current implementation. In particular, voided tasks retain duplicate protection, `cancelled` is not an attempt state, `issue` is deferred, and no material master exists. Phase 2.1 also enforces immutable batch context with triggers.
