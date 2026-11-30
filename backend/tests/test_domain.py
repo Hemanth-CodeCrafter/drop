@@ -125,9 +125,9 @@ class Workflow(unittest.TestCase):
             fn(*a)
         return c.exception.code
 
-    def test_first_start_allocates_id_and_creates_attempt(self):
+    def test_first_start_creates_attempt_without_permanent_id(self):
         o = w.start(w.PENDING, True)
-        self.assertEqual((o.task_state, o.allocate_task_id, o.create_attempt), (w.IN_PROGRESS, True, True))
+        self.assertEqual((o.task_state, o.allocate_task_id, o.create_attempt), (w.IN_PROGRESS, False, True))
 
     def test_retake_creates_not_started_attempt_not_running(self):
         t, a = w.complete(w.IN_PROGRESS, w.A_RUNNING)

@@ -1,3 +1,5 @@
+> **Phase 2.3 update:** this remains the read-only Phase 3B shell. The API client now supports explicit Pick, Start with current selection token, and Leave. No links automatically pick or abort tasks yet; dashboard and execution controls follow in 3D–3F. Existing authentication remains, operator login simplification postponed. See `../docs/PHASE23_REPORT.md`.
+
 # DROP frontend — Phase 3B
 
 Node 22 and npm. From `frontend/`:

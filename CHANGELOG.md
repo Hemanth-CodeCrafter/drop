@@ -30,3 +30,43 @@ No tracked files removed. Existing migrations, CI workflow and historical report
 - Added `.github/workflows/frontend.yml`, `docs/PHASE3B_REPORT.md`.
 - Updated `.gitignore`, `README.md`, `CHANGELOG.md`.
 - Backend and old migrations unchanged; no removed files. Full frontend dependency installation/build pending CI.
+
+
+## Phase 2.3 — completion-based identity candidate
+
+- Baseline: supplied Phase 3B full archive; user-reported merged main (87 backend + 9 frontend tests). Direct GitHub DNS lookup failed.
+- Completion-only Task IDs, exclusive provisional Pick selection, automatic abort/release notification, assigned operator equipment entry, optional SD/Trinet defaults. Frontend remains read-only pending 3D–3F; auth simplification postponed.
+- Local backend: 61 passed, 42 PostgreSQL tests skipped; target 103 passed in CI. Frontend: strict dependency-free TypeScript and 4 Node assertions passed; target 13 Vitest tests plus typecheck/build in CI.
+- Migration 0004 preserves 0001–0003, requires no running attempts, and retains existing committed IDs. No tracked files deleted.
+
+### Modified files
+- `CHANGELOG.md`
+- `README.md`
+- `backend/app/domain/errors.py`
+- `backend/app/domain/policy.py`
+- `backend/app/domain/titles.py`
+- `backend/app/domain/workflow.py`
+- `backend/app/main.py`
+- `backend/app/models.py`
+- `backend/app/services.py`
+- `backend/scripts/demo_seed.sql`
+- `backend/scripts/runtime_grants.sql`
+- `backend/tests/test_domain.py`
+- `backend/tests/test_phase2.py`
+- `backend/tests/test_postgres.py`
+- `docs/DECISIONS.md`
+- `docs/ENGINEERING_PLAN.md`
+- `docs/SCHEMA.md`
+- `docs/TEST_RESULTS.txt`
+- `frontend/README.md`
+- `frontend/src/api/client.ts`
+- `frontend/src/api/types.ts`
+- `frontend/src/features/workspace.tsx`
+- `frontend/tests/foundation.test.ts`
+
+### Added files
+- `backend/migrations/versions/0004_completion_identity.py`
+- `docs/PHASE23_REPORT.md`
+- `docs/phase23_upgrade.sql`
+
+See `docs/PHASE23_REPORT.md` for approved requirements, API contract, migration, verification limits and provisional engineering decisions.

@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from . import models as m, services as s
 from .domain.errors import DomainError
 
-app=FastAPI(title='DROP',version='0.2.2')
+app=FastAPI(title='DROP',version='0.2.3')
 origins=[x.strip() for x in os.getenv('DROP_CORS_ORIGINS','').split(',') if x.strip()]
 if '*' in origins: raise RuntimeError('Wildcard CORS is not allowed')
 if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','DELETE'],allow_headers=['Authorization','Content-Type','Idempotency-Key'])
@@ -80,11 +80,15 @@ class SessionInput(Input):
 class Start(Input):
     allocation_id:UUID
     allocated_seconds:int|None=Field(default=None,gt=0,le=86400)
+class StartPicked(Start): selection_id:UUID
 class Retake(Start): expected_last:int=Field(ge=1)
+class Leave(Input): selection_id:UUID
 class AllocationInput(Input):
     prefix:str=Field(pattern=r'^[A-Z]{1,8}$')
     umi_left:Name
     umi_right:Name
+    trinet:Name|None=None
+    sd_cards:list[Name]|None=Field(default=None,max_length=30)
 class Reason(Input): reason:str=Field(min_length=1,max_length=2000)
 class Device(Input):
     umi_left:Name|None=None
@@ -109,13 +113,13 @@ def domain_error(req,exc):
 @app.exception_handler(IntegrityError)
 def integrity_error(req,exc):
     name=getattr(getattr(exc.orig,'diag',None),'constraint_name',None)
-    code={'uq_attempt_running_performer':'OPERATOR_ALREADY_RUNNING','uq_task_duplicate':'DUPLICATE_GENERATION','uq_attempt_open_task':'INVALID_STATE_TRANSITION'}.get(name,'DATA_CONFLICT')
+    code={'uq_attempt_running_performer':'OPERATOR_ALREADY_RUNNING','uq_task_duplicate':'DUPLICATE_GENERATION','uq_attempt_open_task':'INVALID_STATE_TRANSITION','uq_task_selection_allocation_id':'EQUIPMENT_BUSY','task_selection_allocation_id_key':'EQUIPMENT_BUSY'}.get(name,'DATA_CONFLICT')
     return JSONResponse(status_code=409,content={'code':code,'message':'Database integrity conflict'})
 @app.get('/health')
 def health(): return {'status':'ok'}
 @app.get('/api/v1/me')
 def me(db:DB,actor:Actor):
-    return {'user':actor,'running_attempt':next(iter(s.rows(db,select(m.attempt).where(m.attempt.c.performer_id==actor['id'],m.attempt.c.state=='in_progress'))),None),'server_time':s.now(db)}
+    return {'user':actor,'active_selection':s.selection_for_actor(db,actor['id']),'running_attempt':next(iter(s.rows(db,select(m.attempt).where(m.attempt.c.performer_id==actor['id'],m.attempt.c.state=='in_progress'))),None),'server_time':s.now(db)}
 @app.get('/api/v1/catalogue')
 def catalogue(db:DB,actor:Actor):
     return {t.name:s.rows(db,select(t).where(t.c.active)) for t in [m.site,m.shift,m.environment,m.workstation,m.operation]} | {'operation_roles':s.rows(db,select(m.role))}
@@ -155,10 +159,15 @@ def task(tid:UUID,db:DB,actor:Actor):
     t=s.one(db,m.task,tid); s.read_session(db,actor,t['session_id'])
     # A shared session lock keeps task, attempt and material reads consistent with commands.
     db.execute(select(m.work_session.c.id).where(m.work_session.c.id==t['session_id']).with_for_update(read=True))
-    s.read_session(db,actor,t['session_id']); return s.detail(db,tid)
+    s.read_session(db,actor,t['session_id']); return s.detail(db,tid,actor)
 def run(db,actor,key,tid,action,data,aid=None): return s.command(db,actor,key,[action,tid,aid],data,lambda:s.task_command(db,actor,key,tid,action,data,aid))
+@app.post('/api/v1/tasks/{tid}/pick')
+def pick(tid:UUID,db:DB,actor:Actor,key:Key): return s.command(db,actor,key,['pick',tid],{},lambda:s.pick_task(db,actor,key,tid))
+@app.post('/api/v1/tasks/{tid}/leave')
+def leave(tid:UUID,p:Leave,db:DB,actor:Actor,key:Key):
+    data=p.model_dump(); return s.command(db,actor,key,['leave',tid],data,lambda:s.leave_task(db,actor,key,tid,data))
 @app.post('/api/v1/tasks/{tid}/start')
-def start(tid:UUID,p:Start,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'start',p.model_dump())
+def start(tid:UUID,p:StartPicked,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'start',p.model_dump())
 @app.post('/api/v1/tasks/{tid}/retake')
 def retake(tid:UUID,p:Retake,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'retake',p.model_dump())
 @app.post('/api/v1/attempts/{aid}/complete')

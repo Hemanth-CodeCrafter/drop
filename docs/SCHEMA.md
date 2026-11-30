@@ -1,3 +1,5 @@
+> **Phase 2.3 precedence:** revision 0004 adds task_selection, optional equipment Trinet/SD defaults, completion-only permanent identity constraint/trigger. `task_seq`/`task_prefix` remain null until first successful completion, `first_started_at` records first actual Start independently. Legacy IDs preserved. One selected task per actor and equipment (engineering choice). See [PHASE23_REPORT.md](PHASE23_REPORT.md). Older diagrams and lifecycle descriptions below are historical.
+
 > **Phase 2.2 precedence:** the earlier session-wide prefix/counter and duplicate scope are superseded by the approved session-scoped gripper allocation identity and per-allocation sequence. See [PHASE22_REPORT.md](PHASE22_REPORT.md) for the current business decisions, schema/API changes, migration policy and unresolved items. The remainder of this document preserves earlier planning context.
 
 # DROP: database schema design (historical draft v2)
