@@ -2,8 +2,8 @@
 import os
 from functools import lru_cache
 from uuid import UUID
-from datetime import date
-from typing import Annotated
+from datetime import date, time
+from typing import Annotated, Literal
 import jwt
 from fastapi import FastAPI, Depends, Header, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
@@ -13,10 +13,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError
-from . import models as m, services as s
+from . import models as m, services as s, dashboard as d
 from .domain.errors import DomainError
 
-app=FastAPI(title='DROP',version='0.2.2')
+app=FastAPI(title='DROP',version='0.2.3')
 origins=[x.strip() for x in os.getenv('DROP_CORS_ORIGINS','').split(',') if x.strip()]
 if '*' in origins: raise RuntimeError('Wildcard CORS is not allowed')
 if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','DELETE'],allow_headers=['Authorization','Content-Type','Idempotency-Key'])
@@ -73,6 +73,15 @@ class Generate(Input):
     operation_id:UUID
     materials:list[Name]=Field(default_factory=list,max_length=30)
     role_materials:dict[Name,Annotated[list[Name],Field(max_length=30)]]=Field(default_factory=dict,max_length=30)
+class SiteInput(Input):
+    name:Name
+class EnvironmentInput(SiteInput):
+    site_id:UUID
+class StationInput(SiteInput):
+    environment_id:UUID
+class ShiftInput(EnvironmentInput):
+    start_time:time
+    end_time:time
 class SessionInput(Input):
     session_date:date
     site_id:UUID
@@ -80,11 +89,15 @@ class SessionInput(Input):
 class Start(Input):
     allocation_id:UUID
     allocated_seconds:int|None=Field(default=None,gt=0,le=86400)
+class StartPicked(Start): selection_id:UUID
 class Retake(Start): expected_last:int=Field(ge=1)
+class Leave(Input): selection_id:UUID
 class AllocationInput(Input):
     prefix:str=Field(pattern=r'^[A-Z]{1,8}$')
     umi_left:Name
     umi_right:Name
+    trinet:Name|None=None
+    sd_cards:list[Name]|None=Field(default=None,max_length=30)
 class Reason(Input): reason:str=Field(min_length=1,max_length=2000)
 class Device(Input):
     umi_left:Name|None=None
@@ -109,22 +122,40 @@ def domain_error(req,exc):
 @app.exception_handler(IntegrityError)
 def integrity_error(req,exc):
     name=getattr(getattr(exc.orig,'diag',None),'constraint_name',None)
-    code={'uq_attempt_running_performer':'OPERATOR_ALREADY_RUNNING','uq_task_duplicate':'DUPLICATE_GENERATION','uq_attempt_open_task':'INVALID_STATE_TRANSITION'}.get(name,'DATA_CONFLICT')
+    code={'uq_attempt_running_performer':'OPERATOR_ALREADY_RUNNING','uq_task_duplicate':'DUPLICATE_GENERATION','uq_attempt_open_task':'INVALID_STATE_TRANSITION','uq_task_selection_allocation_id':'EQUIPMENT_BUSY','task_selection_allocation_id_key':'EQUIPMENT_BUSY'}.get(name,'DATA_CONFLICT')
     return JSONResponse(status_code=409,content={'code':code,'message':'Database integrity conflict'})
 @app.get('/health')
 def health(): return {'status':'ok'}
 @app.get('/api/v1/me')
 def me(db:DB,actor:Actor):
-    return {'user':actor,'running_attempt':next(iter(s.rows(db,select(m.attempt).where(m.attempt.c.performer_id==actor['id'],m.attempt.c.state=='in_progress'))),None),'server_time':s.now(db)}
+    return {'user':actor,'active_selection':s.selection_for_actor(db,actor['id']),'running_attempt':next(iter(s.rows(db,select(m.attempt).where(m.attempt.c.performer_id==actor['id'],m.attempt.c.state=='in_progress'))),None),'server_time':s.now(db)}
 @app.get('/api/v1/catalogue')
 def catalogue(db:DB,actor:Actor):
     return {t.name:s.rows(db,select(t).where(t.c.active)) for t in [m.site,m.shift,m.environment,m.workstation,m.operation]} | {'operation_roles':s.rows(db,select(m.role))}
 def session_response(value):
     # Legacy columns remain for historical migration compatibility, not live numbering.
     return {k:v for k,v in value.items() if k not in ('prefix','next_task_seq')}
+@app.get('/api/v1/sites/{site_id}/catalogue')
+def site_catalogue(site_id:UUID,db:DB,actor:Actor): return d.catalogue_for_site(db,site_id)
+
+def create_catalogue(kind,p,db,actor,key):
+    data=p.model_dump(); return s.command(db,actor,key,['catalogue_create',kind],data,lambda:d.manage(db,actor,key,kind,data))
+@app.post('/api/v1/sites')
+def create_site(p:SiteInput,db:DB,actor:Actor,key:Key): return create_catalogue('site',p,db,actor,key)
+@app.post('/api/v1/environments')
+def create_environment(p:EnvironmentInput,db:DB,actor:Actor,key:Key): return create_catalogue('environment',p,db,actor,key)
+@app.post('/api/v1/workstations')
+def create_station(p:StationInput,db:DB,actor:Actor,key:Key): return create_catalogue('workstation',p,db,actor,key)
+@app.post('/api/v1/shifts')
+def create_shift(p:ShiftInput,db:DB,actor:Actor,key:Key): return create_catalogue('shift',p,db,actor,key)
+@app.get('/api/v1/sessions/{sid}/summary')
+def session_summary(sid:UUID,db:DB,actor:Actor,allocation_id:UUID|None=None): return d.summary(db,actor,sid,allocation_id)
 @app.get('/api/v1/sessions')
-def sessions(db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0)):
+def sessions(db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),site_id:UUID|None=None,session_date:date|None=None,shift_id:UUID|None=None):
     q=select(m.work_session)
+    if site_id: q=q.where(m.work_session.c.site_id==site_id)
+    if session_date: q=q.where(m.work_session.c.session_date==session_date)
+    if shift_id: q=q.where(m.work_session.c.shift_id==shift_id)
     if actor['role']=='operator': q=q.where(m.work_session.c.id.in_(select(m.assignment.c.session_id).where(m.assignment.c.user_id==actor['id'])))
     return [session_response(x) for x in s.rows(db,q.order_by(m.work_session.c.session_date.desc(),m.work_session.c.id).limit(limit).offset(offset))]
 @app.post('/api/v1/sessions')
@@ -146,19 +177,26 @@ def preview(sid:UUID,p:Generate,db:DB,actor:Actor): return s.generation_plan(db,
 def generate(sid:UUID,p:Generate,db:DB,actor:Actor,key:Key):
     data=p.model_dump(); return s.command(db,actor,key,['generate',sid],data,lambda:s.generate_batch(db,actor,key,sid,data))
 @app.get('/api/v1/sessions/{sid}/tasks')
-def tasks(sid:UUID,db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),allocation_id:UUID|None=None):
-    s.read_session(db,actor,sid); q=select(m.task).where(m.task.c.session_id==sid)
-    if allocation_id: q=q.where(m.task.c.allocation_id==allocation_id)
+def tasks(sid:UUID,db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),allocation_id:UUID|None=None,status:Literal['pending','in_progress','completed','incomplete','retake_ready','voided','deleted']|None=None,search:str|None=Query(None,max_length=200),environment_id:UUID|None=None,workstation_id:UUID|None=None):
+    if search:
+        try: check_text(search)
+        except ValueError: raise HTTPException(422,'Invalid search text')
+    q=d.task_query(db,actor,sid,allocation_id,status,search,environment_id,workstation_id)
     return s.rows(db,q.order_by(m.task.c.allocation_id,m.task.c.task_seq.asc().nulls_last(),m.task.c.id).limit(limit).offset(offset))
 @app.get('/api/v1/tasks/{tid}')
 def task(tid:UUID,db:DB,actor:Actor):
     t=s.one(db,m.task,tid); s.read_session(db,actor,t['session_id'])
     # A shared session lock keeps task, attempt and material reads consistent with commands.
     db.execute(select(m.work_session.c.id).where(m.work_session.c.id==t['session_id']).with_for_update(read=True))
-    s.read_session(db,actor,t['session_id']); return s.detail(db,tid)
+    s.read_session(db,actor,t['session_id']); return s.detail(db,tid,actor)
 def run(db,actor,key,tid,action,data,aid=None): return s.command(db,actor,key,[action,tid,aid],data,lambda:s.task_command(db,actor,key,tid,action,data,aid))
+@app.post('/api/v1/tasks/{tid}/pick')
+def pick(tid:UUID,db:DB,actor:Actor,key:Key): return s.command(db,actor,key,['pick',tid],{},lambda:s.pick_task(db,actor,key,tid))
+@app.post('/api/v1/tasks/{tid}/leave')
+def leave(tid:UUID,p:Leave,db:DB,actor:Actor,key:Key):
+    data=p.model_dump(); return s.command(db,actor,key,['leave',tid],data,lambda:s.leave_task(db,actor,key,tid,data))
 @app.post('/api/v1/tasks/{tid}/start')
-def start(tid:UUID,p:Start,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'start',p.model_dump())
+def start(tid:UUID,p:StartPicked,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'start',p.model_dump())
 @app.post('/api/v1/tasks/{tid}/retake')
 def retake(tid:UUID,p:Retake,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'retake',p.model_dump())
 @app.post('/api/v1/attempts/{aid}/complete')

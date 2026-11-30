@@ -1,3 +1,5 @@
+> **Phase 2.3 precedence (user-confirmed):** completion-based ID assignment replaces first-Start assignment. Pick displays provisional ID, Start records attempt only, Complete commits ID/counter. Switching unfinished work aborts it, releases the ID, returns it to available list and provides explicit notification. Equipment is UMI Left/Right, SD cards, Trinet and prefix; no separate gripper name. Assigned operators or supervisors can enter it. Per-equipment scope, operator attribution, current-batch-only singles/pairs/roles, and uppercase descriptions retained. Supervisors/admins can create sites (3D). Auth simplification postponed. See [PHASE23_REPORT.md](PHASE23_REPORT.md) for precise rules, choices and limits. Earlier conflicting statements below are historical.
+
 > **Phase 2.2 precedence:** the earlier session-wide prefix/counter and duplicate scope are superseded by the approved session-scoped gripper allocation identity and per-allocation sequence. See [PHASE22_REPORT.md](PHASE22_REPORT.md) for the current business decisions, schema/API changes, migration policy and unresolved items. The remainder of this document preserves earlier planning context.
 
 # DROP: decisions register
@@ -36,3 +38,9 @@ Status key: APPROVED (in the master prompt) · DEFAULT (review's recommended def
 - Start Again after an abort delegates to the normal Start transition. Starting a prepared retake activates its existing attempt, not a new attempt.
 - Permission rows marked provisional in `domain/policy.py` (generate, delete pending, close session, reports, start again, retake).
 - Who assigns operators to sessions, regeneration workflow, issue workflow, login identifier/password reset, outage tolerance, retention, workbook migration scope, prepared-retake session closure policy. A second Retake while a retake attempt is pending is refused under the approved lifecycle.
+
+## Phase 3D site configuration
+- APPROVED: administrators and supervisors can create new sites. Site names are records, not frontend constants. Original RAW site strings are preserved in the initial migration.
+- PROVISIONAL: same roles may create environments, workstations and shifts. Operator or supervisor may enter equipment under existing session authorization. No new Gripper Name field.
+- ENGINEERING: site-specific environment and shift bindings, legacy unbound catalogue entries remain shared. Site-specific schedule replaces shared shift choices for new sessions. Site/shift definitions are configurable; observed four shift windows are optional seed data, not approved immutable defaults.
+- DEFERRED: site deactivation/rename, assignment management UI, authentication simplification (3C), generation (3E), interactive picking/execution and abort notification (3F).

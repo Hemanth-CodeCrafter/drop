@@ -1,0 +1,12 @@
+import {describe,it,expect,vi} from 'vitest';
+import {createApi} from '../src/api/client';
+import {equipmentInput,workingDate,statusLabels} from '../src/features/dashboard-utils';
+describe('Phase 3D dashboard',()=>{
+ it('uses the Indian working date across UTC midnight',()=>expect(workingDate(new Date('2026-11-30T20:00:00Z'))).toBe('2026-12-01'));
+ it('preserves alphanumeric SD cards and removes repeated entries',()=>expect(equipmentInput(' b ','31','32','113','21, E4, 31, 21, ')).toEqual({prefix:'B',umi_left:'31',umi_right:'32',trinet:'113',sd_cards:['21','E4','31']}));
+ it('labels aborted unfinished work as available',()=>expect(statusLabels.incomplete).toBe('Incomplete / available'));
+ it('encodes task filters without changing material text',async()=>{const f=vi.fn<typeof fetch>().mockResolvedValue(new Response('[]'));await createApi('https://api.example.com',async()=> 't',f).tasks('s','a',50,undefined,{status:'pending',search:'A + B%',environment_id:'e',workstation_id:'w'});expect(f).toHaveBeenCalledWith('https://api.example.com/api/v1/sessions/s/tasks?limit=50&offset=50&allocation_id=a&status=pending&search=A%20%2B%20B%25&environment_id=e&workstation_id=w',expect.anything())});
+ it('uses a separate server summary',async()=>{const f=vi.fn<typeof fetch>().mockResolvedValue(new Response('{"total":51,"counts":{"pending":51}}'));expect((await createApi('https://api.example.com',async()=> 't',f).summary('s','a')).total).toBe(51);expect(f).toHaveBeenCalledWith('https://api.example.com/api/v1/sessions/s/summary?allocation_id=a',expect.anything())});
+ it('creates a site using an explicit idempotency key',async()=>{const f=vi.fn<typeof fetch>().mockResolvedValue(new Response('{"id":"new"}'));await createApi('https://api.example.com',async()=> 't',f).createSite('Warehouse','key');expect(f).toHaveBeenCalledWith('https://api.example.com/api/v1/sites',expect.objectContaining({method:'POST',body:'{"name":"Warehouse"}',headers:expect.objectContaining({'Idempotency-Key':'key'})}))});
+ it('requests sessions by date, site and shift',async()=>{const f=vi.fn<typeof fetch>().mockResolvedValue(new Response('[]'));await createApi('https://api.example.com',async()=> 't',f).sessions(100,undefined,{site_id:'s',session_date:'2026-11-30',shift_id:'h'});expect(f).toHaveBeenCalledWith('https://api.example.com/api/v1/sessions?limit=50&offset=100&site_id=s&session_date=2026-11-30&shift_id=h',expect.anything())});
+});

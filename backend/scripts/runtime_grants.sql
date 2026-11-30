@@ -11,10 +11,15 @@ GRANT USAGE ON SCHEMA "drop" TO drop_runtime;
 GRANT SELECT ON ALL TABLES IN SCHEMA "drop" TO drop_runtime;
 GRANT INSERT ON "drop".work_session, "drop".gripper_allocation, "drop".generation_batch, "drop".generation_batch_input,
  "drop".task, "drop".task_material, "drop".task_attempt, "drop".attempt_device,
- "drop".audit_event, "drop".idempotency_record TO drop_runtime;
+ "drop".audit_event, "drop".idempotency_record, "drop".task_selection TO drop_runtime;
 -- Column-level UPDATE permits row locking but prevents rewriting immutable identity or context.
 GRANT UPDATE (status, closed_at, closed_by) ON "drop".work_session TO drop_runtime;
 GRANT UPDATE (status, task_prefix, task_seq, first_started_at, deleted_at, void_reason) ON "drop".task TO drop_runtime;
 GRANT UPDATE (performer_id, state, started_at, ended_at, cycles, captured_minutes, abort_reason) ON "drop".task_attempt TO drop_runtime;
 
 GRANT UPDATE (next_task_seq) ON "drop".gripper_allocation TO drop_runtime;
+
+-- Selection rows are ephemeral, audit history is immutable.
+GRANT DELETE ON "drop".task_selection TO drop_runtime;
+-- Phase 3D catalogue commands (authorization enforced by FastAPI).
+GRANT INSERT ON "drop".site, "drop".environment, "drop".workstation, "drop".shift, "drop".site_environment, "drop".site_shift TO drop_runtime;
