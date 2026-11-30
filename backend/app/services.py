@@ -31,22 +31,40 @@ def read_session(db,actor,sid):
     return one(db,m.work_session,sid)
 def audit(db,actor,key,action,table,ident,before,after,reason=None):
     add(db,m.audit,actor_id=actor['id'],action=action,entity_type=table.name,entity_id=ident,old_state=jsonable_encoder(before),new_state=jsonable_encoder(after),reason=reason,request_id=str(uuid4()),idempotency_key=key)
+def authorize_replay(db,actor,scope):
+    """Recheck current permissions, without reapplying historical state transitions."""
+    if scope == 'open_session':
+        permit(db,actor,'open_session'); return
+    action,ident,*rest=scope
+    if action in ('generate','close','reopen'):
+        permit(db,actor,action if action=='generate' else action+'_session',ident); return
+    t=one(db,m.task,ident)
+    performer=None
+    if action in ('complete','abort'):
+        a=one(db,m.attempt,rest[0])
+        if a['task_id']!=ident: fail('INVALID_REQUEST','Attempt does not belong to task')
+        performer=a['performer_id']
+    permit(db,actor,{'delete':'delete_pending'}.get(action,action),t['session_id'],performer)
+
 def command(db,actor,key,scope,payload,fn):
     """Serialize same actor/key with transaction advisory lock, including initially missing records."""
-    if not key or len(key)>128: fail('INVALID_REQUEST','Idempotency key required (max 128 characters)')
+    if not key or not key.strip() or '\x00' in key or len(key)>128: fail('INVALID_REQUEST','Idempotency key required (max 128 characters)')
     digest=sha256(json.dumps(jsonable_encoder([scope,payload]),sort_keys=True,separators=(',',':')).encode()).hexdigest()
     lock=int.from_bytes(sha256(f"{actor['id']}:{key}".encode()).digest()[:8],'big',signed=True)
     db.execute(select(func.pg_advisory_xact_lock(lock)))
+    current=one(db,m.user,actor['id'])
+    if not current['is_active'] or current['role']!=actor['role']: fail('UNAUTHORIZED_ACTION','User permissions changed; retry with current identity')
     existing=db.execute(select(m.idempotency).where(m.idempotency.c.user_id==actor['id'],m.idempotency.c.key==key)).mappings().one_or_none()
     if existing:
         if existing['request_hash']!=digest: fail('IDEMPOTENCY_CONFLICT','Key already used for another request')
+        authorize_replay(db,current,scope)
         return existing['response_json']
     result=jsonable_encoder(fn())
     db.execute(insert(m.idempotency).values(user_id=actor['id'],key=key,request_hash=digest,status_code=200,response_json=result))
     return result
 
 def session_open(db,actor,key,p):
-    permit(db,actor,'close_session') # provisional privileged opening policy
+    permit(db,actor,'open_session') # provisional privileged opening policy
     shift=one(db,m.shift,p['shift_id']); site=one(db,m.site,p['site_id'])
     if not shift['active'] or not site['active']: fail('INVALID_REQUEST','Inactive shift or site')
     values=dict(session_date=p['session_date'],shift_id=shift['id'],site_id=site['id'],shift_start=shift['start_time'],shift_end=shift['end_time'],prefix=p.get('prefix','A'))
@@ -91,7 +109,9 @@ def generate_batch(db,actor,key,sid,p):
     return {'batch':b,'tasks':tasks,'skipped':result.skipped,'collapsed_inputs':result.collapsed_inputs}
 def detail(db,tid):
     t=one(db,m.task,tid); at=rows(db,select(m.attempt).where(m.attempt.c.task_id==tid).order_by(m.attempt.c.attempt_number)); effective=w.effective_attempt(views(at))
+    devices={d['attempt_id']:d for d in rows(db,select(m.device).join(m.attempt,m.attempt.c.id==m.device.c.attempt_id).where(m.attempt.c.task_id==tid))}
     for a in at:
+        a['device']=devices.get(a['id'])
         a['elapsed_seconds']=w.elapsed_seconds(a['started_at'],a['ended_at']) if a['ended_at'] else None
     return {**t,'task_id':task_code(t['task_prefix'],t['task_seq']) if t['task_seq'] else None,'title':display_title(t['title_body'],t['task_prefix'],t['task_seq']),'time_slot':time_slot(t['first_started_at']) if t['first_started_at'] else None,'materials':rows(db,select(m.material).where(m.material.c.task_id==tid).order_by(m.material.c.position)),'attempts':at,'effective_attempt_number':effective.number if effective else None,'server_time':now(db)}
 def views(at): return [w.AttemptView(a['attempt_number'],a['state'],a['invalid']) for a in at]
@@ -123,7 +143,9 @@ def task_command(db,actor,key,tid,action,p,attempt_id=None):
         if action=='complete': vals.update(cycles=p.get('cycles'),captured_minutes=p.get('captured_minutes'))
         else: vals['abort_reason']=reason
         a=change(db,m.attempt,last['id'],**vals); new=change(db,m.task,tid,status=state)
-        if action=='complete' and p.get('device'): db.execute(insert(m.device).values(attempt_id=a['id'],**p['device']))
+        if action=='complete' and p.get('device'):
+            device=dict(db.execute(insert(m.device).values(attempt_id=a['id'],**p['device']).returning(m.device)).mappings().one())
+            audit(db,actor,key,'record_device',m.device,a['id'],None,device)
     elif action=='delete':
         new=change(db,m.task,tid,status=w.delete(t['status']),deleted_at=now(db))
     elif action=='void':

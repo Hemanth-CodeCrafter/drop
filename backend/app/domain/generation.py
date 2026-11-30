@@ -90,7 +90,7 @@ def _dedupe(names: tuple[str, ...]) -> tuple[list[str], list[str]]:
     seen: dict[str, str] = {}
     collapsed: list[str] = []
     for raw in names:
-        if len(raw) > 200 or "\x00" in raw:
+        if len(raw) > 200 or "\x00" in raw or any(0xD800 <= ord(c) <= 0xDFFF for c in raw):
             raise DomainError(INVALID_GENERATION_REQUEST, "Invalid material name length or character")
         key = normalize_name(raw)
         if not key:
@@ -122,7 +122,9 @@ def _body(op: OperationSpec, items: tuple[tuple[str | None, str], ...], workstat
         for _, field, spec, conversion in Formatter().parse(op.title_template):
             if field is not None and (field not in fields or spec or conversion):
                 raise ValueError("Unsupported template field")
-        return " ".join(op.title_template.format(**fields).split())
+        body = " ".join(op.title_template.format(**fields).split())
+        if not body: raise ValueError("Empty title")
+        return body
     except (KeyError, ValueError, IndexError) as exc:
         raise DomainError(INVALID_GENERATION_REQUEST, "Invalid operation title template") from exc
 

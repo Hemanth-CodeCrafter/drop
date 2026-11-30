@@ -1,4 +1,6 @@
-# Phase 2 implementation report
+# Phase 2 implementation report (historical baseline)
+
+> Subsequent user-reported GitHub Actions output: 47 passed, 2 warnings, 1.67s. For the next candidate and its distinct verification status, see `PHASE21_REPORT.md`.
 
 ## Scope and precedence
 Continued the original ZIP. Later consolidated decisions override the older Architecture Review. The existing domain test suite was run before modifications (34 passed). No workbook records or production data were imported.

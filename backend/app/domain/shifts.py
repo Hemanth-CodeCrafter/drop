@@ -16,6 +16,8 @@ class ShiftDef:
     end: time  # exclusive; end <= start means the shift crosses midnight
 
     def __post_init__(self):
+        if self.start.tzinfo is not None or self.end.tzinfo is not None:
+            raise ValueError("Shift boundaries must be local wall-clock times")
         if self.start == self.end:
             raise ValueError("start and end must differ")
 
@@ -29,19 +31,21 @@ class ShiftDef:
         return self.start <= t < self.end
 
 
-def _minutes(t: time) -> int:
-    return t.hour * 60 + t.minute
+def _micros(t: time) -> int:
+    return ((t.hour * 60 + t.minute) * 60 + t.second) * 1_000_000 + t.microsecond
 
 
 def validate_shifts(shifts: list[ShiftDef]) -> None:
-    """Shifts must not overlap (sampled per minute of the day)."""
-    owner: dict[int, str] = {}
-    for s in shifts:
-        for m in range(1440):
-            if s.contains(time(m // 60, m % 60)):
-                if m in owner:
-                    raise ValueError(f"Shifts '{owner[m]}' and '{s.name}' overlap")
-                owner[m] = s.name
+    """Exact half-open interval overlap check, including overnight and sub-minute windows."""
+    intervals = []
+    for shift in shifts:
+        a, b = _micros(shift.start), _micros(shift.end)
+        segments = [(a,b)] if a<b else [(a,86_400_000_000),(0,b)]
+        intervals.extend((start,end,shift.name) for start,end in segments if start<end)
+    intervals.sort()
+    for previous,current in zip(intervals,intervals[1:]):
+        if current[0] < previous[1]:
+            raise ValueError(f"Shifts '{previous[2]}' and '{current[2]}' overlap")
 
 
 def resolve_session(instant: datetime, shifts: list[ShiftDef], tz: str = IST) -> tuple[ShiftDef, date] | None:

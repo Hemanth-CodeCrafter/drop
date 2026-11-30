@@ -2,13 +2,16 @@
 -- Never use an owner, postgres, or Supabase service-role DB credential in FastAPI.
 REVOKE ALL ON SCHEMA "drop" FROM PUBLIC;
 REVOKE ALL ON ALL TABLES IN SCHEMA "drop" FROM PUBLIC;
+-- Reset direct privileges before applying the allow-list. Inherited privileges and ownership
+-- must be checked separately by the deployment administrator.
+REVOKE ALL ON SCHEMA "drop" FROM drop_runtime;
+REVOKE ALL ON ALL TABLES IN SCHEMA "drop" FROM drop_runtime;
 GRANT USAGE ON SCHEMA "drop" TO drop_runtime;
 GRANT SELECT ON ALL TABLES IN SCHEMA "drop" TO drop_runtime;
 GRANT INSERT ON "drop".work_session, "drop".generation_batch, "drop".generation_batch_input,
  "drop".task, "drop".task_material, "drop".task_attempt, "drop".attempt_device,
  "drop".audit_event, "drop".idempotency_record TO drop_runtime;
-GRANT UPDATE ON "drop".work_session, "drop".task, "drop".task_attempt TO drop_runtime;
--- Explicitly revoke previous broad grants if this is a reused role.
-REVOKE DELETE, TRUNCATE ON ALL TABLES IN SCHEMA "drop" FROM drop_runtime;
-REVOKE UPDATE ON "drop".audit_event, "drop".attempt_correction, "drop".generation_batch,
- "drop".generation_batch_input, "drop".task_material, "drop".idempotency_record FROM drop_runtime;
+-- Column-level UPDATE permits row locking but prevents rewriting immutable identity or context.
+GRANT UPDATE (status, next_task_seq, closed_at, closed_by) ON "drop".work_session TO drop_runtime;
+GRANT UPDATE (status, task_prefix, task_seq, first_started_at, deleted_at, void_reason) ON "drop".task TO drop_runtime;
+GRANT UPDATE (performer_id, state, started_at, ended_at, cycles, captured_minutes, abort_reason) ON "drop".task_attempt TO drop_runtime;

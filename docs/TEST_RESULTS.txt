@@ -1,2 +1,14 @@
-.........................................ssssss                          [100%]
-41 passed, 6 skipped in 0.79s
+DROP Phase 2.1 — verification record
+
+Previous Phase 2 (user-provided GitHub Actions log):
+47 passed, 2 warnings in 1.67s (includes live PostgreSQL tests).
+
+Phase 2.1 local final run: python -m pytest -q -ra
+54 passed, 21 skipped in 1.59s
+0 failed, 0 warnings. 75 collected.
+All 21 skips: DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed.
+Python 3.13.5; FastAPI 0.128.2; SQLAlchemy 2.0.50; Alembic 1.18.4; PyJWT 2.13.0; HTTPX 0.28.1.
+Python compilation: completed.
+Alembic offline full upgrade, 0001-to-head upgrade, and 0002-to-0001 downgrade: generated successfully.
+Live PostgreSQL migration/constraints/race tests and actual Supabase Auth: pending for this version.
+GitHub Actions acceptance target: 75 passed, 0 failed, 0 skipped (not yet verified).

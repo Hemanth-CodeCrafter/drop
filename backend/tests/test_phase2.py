@@ -1,7 +1,7 @@
 from uuid import uuid4
 from sqlalchemy.schema import CreateIndex
 from sqlalchemy.dialects.postgresql import dialect
-from fastapi.testclient import TestClient
+from tests.http_client import Client
 from app.main import app
 from app import models as m
 from app.domain import generation as g, workflow as w
@@ -29,7 +29,7 @@ def test_duplicate_index_nulls_not_distinct():
     assert 'NULLS NOT DISTINCT' in ddl and 'WHERE' in ddl
 
 def test_api_contract_and_health():
-    client=TestClient(app)
+    client=Client(app)
     assert client.get('/health').json()=={'status':'ok'}
     paths=client.get('/openapi.json').json()['paths']
     assert '/api/v1/tasks/{tid}/start' in paths
@@ -37,9 +37,84 @@ def test_api_contract_and_health():
 
 
 def test_unauthenticated_without_database():
-    assert TestClient(app).get('/api/v1/me').status_code==401
+    assert Client(app).get('/api/v1/me').status_code==401
 
 def test_constraint_names_unique_per_table():
     for table in m.metadata.tables.values():
         names=[c.name for c in table.constraints]
         assert len(names)==len(set(names))
+
+@pytest.mark.parametrize('bad', ['a\x00b', '\ud800'])
+def test_invalid_text_rejected(bad):
+    from app.main import Reason, Device, Generate
+    from pydantic import ValidationError
+    for model,data in [(Reason,{'reason':bad}),(Device,{'sd_cards':[bad]}),(Generate,{'environment_id':uuid4(),'operation_id':uuid4(),'materials':[bad]})]:
+        with pytest.raises(ValidationError): model.model_validate(data)
+
+
+def test_valid_signed_jwt(signed_tokens):
+    from app.main import token_subject
+    from fastapi.security import HTTPAuthorizationCredentials
+    subject=uuid4()
+    assert token_subject(HTTPAuthorizationCredentials(scheme='Bearer',credentials=signed_tokens(sub=str(subject))))==subject
+
+@pytest.mark.parametrize('claims',[{'aud':'wrong'},{'iss':'https://wrong.example'},{'exp':0},{'sub':'not-uuid'}])
+def test_invalid_signed_claims(signed_tokens,claims):
+    from app.main import token_subject
+    from fastapi.security import HTTPAuthorizationCredentials
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as err:
+        token_subject(HTTPAuthorizationCredentials(scheme='Bearer',credentials=signed_tokens(**claims)))
+    assert err.value.status_code==401
+
+def test_disallowed_jwt_algorithm_never_fetches_jwks(monkeypatch):
+    from app import main as api
+    from fastapi.security import HTTPAuthorizationCredentials
+    from fastapi import HTTPException
+    import jwt
+    monkeypatch.setenv('SUPABASE_URL','https://test-project.supabase.co')
+    def never(_): pytest.fail('Unsupported algorithm must not fetch JWKS')
+    monkeypatch.setattr(api,'jwks',never)
+    token=jwt.encode({'sub':str(uuid4())},'x'*32,algorithm='HS256',headers={'kid':'test-key'})
+    with pytest.raises(HTTPException) as err: api.token_subject(HTTPAuthorizationCredentials(scheme='Bearer',credentials=token))
+    assert err.value.status_code==401
+
+def test_jwks_unavailable_is_503(signed_tokens,monkeypatch):
+    import jwt
+    from app import main as api
+    from fastapi import HTTPException
+    from fastapi.security import HTTPAuthorizationCredentials
+    def unavailable(_): raise jwt.PyJWKClientConnectionError('offline')
+    monkeypatch.setattr(api,'jwks',unavailable)
+    with pytest.raises(HTTPException) as err: api.token_subject(HTTPAuthorizationCredentials(scheme='Bearer',credentials=signed_tokens()))
+    assert err.value.status_code==503
+
+def test_shift_overlap_below_one_minute():
+    from datetime import time
+    from app.domain.shifts import ShiftDef,validate_shifts
+    validate_shifts([ShiftDef('night',time(20),time(2)),ShiftDef('early',time(2),time(8))])
+    with pytest.raises(ValueError): validate_shifts([ShiftDef('a',time(8,0,10),time(8,0,40)),ShiftDef('b',time(8,0,20),time(8,0,50))])
+    with pytest.raises(ValueError): validate_shifts([ShiftDef('night',time(20),time(2,0,1)),ShiftDef('early',time(2),time(8))])
+
+def test_empty_generated_title_rejected():
+    op=g.OperationSpec('bad','Bad',g.SINGLE,title_template='   ')
+    with pytest.raises(DomainError): g.generate(g.GenerationRequest(op,'env',None,materials=('Cup',)))
+
+def test_tampered_signature_rejected(signed_tokens):
+    from app.main import token_subject
+    from fastapi.security import HTTPAuthorizationCredentials
+    from fastapi import HTTPException
+    token=signed_tokens(); first,second,sig=token.split('.')
+    tampered='.'.join([first,second,('A' if sig[0]!='A' else 'B')+sig[1:]])
+    with pytest.raises(HTTPException) as err: token_subject(HTTPAuthorizationCredentials(scheme='Bearer',credentials=tampered))
+    assert err.value.status_code==401
+
+def test_validation_error_does_not_echo_input():
+    from app.main import validation_error
+    from fastapi.exceptions import RequestValidationError
+    import json
+    error=RequestValidationError([{'type':'value_error','loc':('body','reason'),'msg':'Invalid text','input':'secret\ud800'}])
+    response=validation_error(None,error)
+    assert response.status_code==422
+    assert 'secret' not in response.body.decode()
+    assert json.loads(response.body)['detail'][0]['loc']==['body','reason']

@@ -6,16 +6,17 @@ from datetime import date
 from typing import Annotated
 import jwt
 from fastapi import FastAPI, Depends, Header, HTTPException, Query
+from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError
 from . import models as m, services as s
 from .domain.errors import DomainError
 
-app=FastAPI(title='DROP',version='0.2.0')
+app=FastAPI(title='DROP',version='0.2.1')
 origins=[x.strip() for x in os.getenv('DROP_CORS_ORIGINS','').split(',') if x.strip()]
 if '*' in origins: raise RuntimeError('Wildcard CORS is not allowed')
 if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','DELETE'],allow_headers=['Authorization','Content-Type','Idempotency-Key'])
@@ -30,9 +31,15 @@ def token_subject(credentials):
     if not issuer.startswith('https://'): raise HTTPException(503,'Authentication not configured')
     try:
         token=credentials.credentials
+        if len(token)>8192: raise jwt.InvalidTokenError('Token too large')
+        header=jwt.get_unverified_header(token)
+        if header.get('alg') not in ('RS256','ES256') or not isinstance(header.get('kid'),str) or not header['kid']:
+            raise jwt.InvalidTokenError('Unsupported signing header')
         key=jwks(issuer).get_signing_key_from_jwt(token)
+        if key.algorithm_name != header['alg'] or key.key_id != header['kid']: raise jwt.InvalidTokenError('Signing algorithm mismatch')
         claims=jwt.decode(token,key.key,algorithms=['RS256','ES256'],audience='authenticated',issuer=issuer,options={'require':['exp','sub','iss','aud']})
         return UUID(claims['sub'])
+    except jwt.PyJWKClientConnectionError: raise HTTPException(503,'Authentication key service unavailable')
     except (jwt.PyJWTError,ValueError,TypeError): raise HTTPException(401,'Invalid or expired token')
 def authenticated_subject(credentials:Annotated[HTTPAuthorizationCredentials|None,Depends(bearer)]):
     return token_subject(credentials)
@@ -45,7 +52,19 @@ def identity(sub:Annotated[UUID,Depends(authenticated_subject)], db:DB):
     return dict(actor)
 Actor=Annotated[dict,Depends(identity)]
 Key=Annotated[str,Header(alias='Idempotency-Key',min_length=1,max_length=128)]
-class Input(BaseModel): model_config=ConfigDict(extra='forbid',allow_inf_nan=False)
+def check_text(value):
+    if isinstance(value,str) and ('\x00' in value or any(0xD800 <= ord(c) <= 0xDFFF for c in value)):
+        raise ValueError('Invalid Unicode character')
+    if isinstance(value,list):
+        for item in value: check_text(item)
+    if isinstance(value,dict):
+        for k,v in value.items(): check_text(k); check_text(v)
+    return value
+class Input(BaseModel):
+    model_config=ConfigDict(extra='forbid',allow_inf_nan=False)
+    @field_validator('*',mode='before')
+    @classmethod
+    def validate_text(cls,value): return check_text(value)
 Name=Annotated[str,StringConstraints(min_length=1,max_length=200)]
 class Generate(Input):
     environment_id:UUID
@@ -70,6 +89,13 @@ class Complete(Input):
     cycles:int|None=Field(default=None,ge=0,le=2147483647)
     captured_minutes:float|None=Field(default=None,ge=0,le=1000000)
     device:Device|None=None
+@app.exception_handler(RequestValidationError)
+def validation_error(req,exc):
+    # Do not echo arbitrary invalid input, credentials or invalid UTF-8 in an error response.
+    def safe(value): return str(value).encode('utf-8','replace').decode('utf-8')
+    errors=[{'loc':[v if isinstance(v,int) else safe(v) for v in e['loc']],
+             'type':safe(e['type']),'msg':safe(e['msg'])} for e in exc.errors()]
+    return JSONResponse(status_code=422,content={'code':'INVALID_REQUEST','message':'Request validation failed','detail':errors})
 @app.exception_handler(DomainError)
 def domain_error(req,exc):
     status={'NOT_FOUND':404,'UNAUTHORIZED_ACTION':403,'INVALID_REQUEST':422,'INVALID_GENERATION_REQUEST':422}.get(exc.code,409)
@@ -109,7 +135,10 @@ def tasks(sid:UUID,db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int
     s.read_session(db,actor,sid); return s.rows(db,select(m.task).where(m.task.c.session_id==sid).order_by(m.task.c.task_seq.asc().nulls_last(),m.task.c.id).limit(limit).offset(offset))
 @app.get('/api/v1/tasks/{tid}')
 def task(tid:UUID,db:DB,actor:Actor):
-    t=s.one(db,m.task,tid); s.read_session(db,actor,t['session_id']); return s.detail(db,tid)
+    t=s.one(db,m.task,tid); s.read_session(db,actor,t['session_id'])
+    # A shared session lock keeps task, attempt and material reads consistent with commands.
+    db.execute(select(m.work_session.c.id).where(m.work_session.c.id==t['session_id']).with_for_update(read=True))
+    s.read_session(db,actor,t['session_id']); return s.detail(db,tid)
 def run(db,actor,key,tid,action,data,aid=None): return s.command(db,actor,key,[action,tid,aid],data,lambda:s.task_command(db,actor,key,tid,action,data,aid))
 @app.post('/api/v1/tasks/{tid}/start')
 def start(tid:UUID,p:Start,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'start',p.model_dump())
