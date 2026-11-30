@@ -16,6 +16,7 @@ _RULES: dict[str, tuple[frozenset[str], bool, bool]] = {
     "start":            (frozenset(ROLES), True, False),                       # approved
     "start_again":      (frozenset(ROLES), True, False),                       # provisional
     "retake":           (frozenset(ROLES), True, False),                       # provisional
+    "finish":           (frozenset(ROLES), False, True),
     "complete":         (frozenset(ROLES), False, True),                       # approved
     "abort":            (frozenset(ROLES), False, True),                       # approved
     "generate":         (frozenset(ROLES), True, False),                       # provisional: not yet decided

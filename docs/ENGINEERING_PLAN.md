@@ -43,3 +43,6 @@ Combine dashboard preview/confirmation with dynamic operation names, independent
 
 ## Phase 3E.1 milestone
 Add session-scoped free-text workspace registration, separate equipment/prefix inputs, previous site configuration suggestions, stale-safe audited corrections and migration-level prefix protection. Preserve the original generation endpoints and all prior tests. Verify with real PostgreSQL and full frontend CI before merge. Then Phase 3F connects Pick/Start/Complete/Leave/Retake, server-authoritative timers, separate tabs and switch notifications; Phase 3G history/reporting handoff; deferred 3C authentication before 3H end-to-end pilot acceptance.
+
+## Phase 3F candidate
+Execution page, custom countdown, Finish/Confirm, editable measurements, abort and retake, cross-equipment repeat and recovery implemented. CI target 200 tests; full frontend and PostgreSQL verification pending. Next 3G history, deferred 3C auth, 3H browser integration, Phase 4 reporting and Phase 5 pilot.

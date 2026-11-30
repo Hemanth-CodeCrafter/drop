@@ -129,6 +129,7 @@ class Device(Input):
     sd_cards:list[Name]|None=Field(default=None,max_length=30)
     trinet:Name|None=None
 class Complete(Input):
+    selection_id:UUID|None=None
     cycles:int|None=Field(default=None,ge=0,le=2147483647)
     captured_minutes:float|None=Field(default=None,ge=0,le=1000000)
     device:Device|None=None
@@ -236,6 +237,8 @@ def leave(tid:UUID,p:Leave,db:DB,actor:Actor,key:Key):
 def start(tid:UUID,p:StartPicked,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'start',p.model_dump())
 @app.post('/api/v1/tasks/{tid}/retake')
 def retake(tid:UUID,p:Retake,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'retake',p.model_dump())
+@app.post('/api/v1/attempts/{aid}/finish')
+def finish(aid:UUID,p:Leave,db:DB,actor:Actor,key:Key): return run(db,actor,key,s.one(db,m.attempt,aid)['task_id'],'finish',p.model_dump(),aid)
 @app.post('/api/v1/attempts/{aid}/complete')
 def complete(aid:UUID,p:Complete,db:DB,actor:Actor,key:Key): return run(db,actor,key,s.one(db,m.attempt,aid)['task_id'],'complete',p.model_dump(),aid)
 @app.post('/api/v1/attempts/{aid}/abort')

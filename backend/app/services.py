@@ -47,7 +47,7 @@ def authorize_replay(db,actor,scope,payload):
         permit(db,actor,action if action=='generate' else action+'_session',ident); return
     t=one(db,m.task,ident)
     performer=None
-    if action in ('complete','abort'):
+    if action in ('complete','abort','finish'):
         a=one(db,m.attempt,rest[0])
         if a['task_id']!=ident: fail('INVALID_REQUEST','Attempt does not belong to task')
         performer=a['performer_id']
@@ -315,7 +315,10 @@ def pick_task(db,actor,key,tid):
             release_selection(db,actor,key,prior,'Operator picked another task before Start')
             notice={'code':'PREVIOUS_SELECTION_RELEASED','task_uuid':old['id'],'title':old['title_body'],'returned_to_available':True,'message':'Previous task selection released. No attempt was started.'}
     reserve_selection(db,actor,key,t)
-    return selection_response(db,tid,actor,notice)
+    result=selection_response(db,tid,actor,notice)
+    if notice and prior['allocation_id']==t['allocation_id'] and result['provisional_task_id'] and old['task_seq'] is None:
+        notice['message']+=f" Provisional ID {result['provisional_task_id']} released and assigned to the newly selected task."
+    return result
 
 def leave_task(db,actor,key,tid,p):
     execution_lock(db)
@@ -338,7 +341,7 @@ def detail(db,tid,actor=None):
     devices={d['attempt_id']:d for d in rows(db,select(m.device).join(m.attempt,m.attempt.c.id==m.device.c.attempt_id).where(m.attempt.c.task_id==tid))}
     for a in at:
         a['device']=devices.get(a['id'])
-        a['elapsed_seconds']=w.elapsed_seconds(a['started_at'],a['ended_at']) if a['ended_at'] else None
+        a['elapsed_seconds']=w.elapsed_seconds(a['started_at'],a['finished_at'] or a['ended_at']) if a['finished_at'] or a['ended_at'] else None
     allocation=one(db,m.allocation,t['allocation_id'])
     occupied=next(iter(rows(db,select(m.selection).where(m.selection.c.allocation_id==t['allocation_id']))),None)
     selected=occupied if occupied and occupied['task_id']==tid else None
@@ -347,7 +350,7 @@ def detail(db,tid,actor=None):
                and (not occupied or (actor is not None and occupied['actor_id']==actor['id']))
                and one(db,m.work_session,t['session_id'])['status']=='open')
     provisional=task_code(allocation['prefix'],allocation['next_task_seq']) if owned and t['task_seq'] is None else None
-    return {**t,'selection_id':owned['id'] if owned else None,'selected_by_me':bool(owned),'provisional_task_id':provisional,'provisional_title':display_title(t['title_body'],allocation['prefix'],allocation['next_task_seq']) if provisional else None,'available_to_pick':available,'gripper_allocation':allocation,'task_id':task_code(t['task_prefix'],t['task_seq']) if t['task_seq'] else None,'title':display_title(t['title_body'],t['task_prefix'],t['task_seq']),'time_slot':time_slot(t['first_started_at']) if t['first_started_at'] else None,'materials':rows(db,select(m.material).where(m.material.c.task_id==tid).order_by(m.material.c.position)),'attempts':at,'effective_attempt_number':effective.number if effective else None,'server_time':now(db)}
+    return {**t,'session_open':one(db,m.work_session,t['session_id'])['status']=='open','selection_id':owned['id'] if owned else None,'selected_by_me':bool(owned),'provisional_task_id':provisional,'provisional_title':display_title(t['title_body'],allocation['prefix'],allocation['next_task_seq']) if provisional else None,'available_to_pick':available,'gripper_allocation':allocation,'task_id':task_code(t['task_prefix'],t['task_seq']) if t['task_seq'] else None,'title':display_title(t['title_body'],t['task_prefix'],t['task_seq']),'time_slot':time_slot(t['first_started_at']) if t['first_started_at'] else None,'materials':rows(db,select(m.material).where(m.material.c.task_id==tid).order_by(m.material.c.position)),'attempts':at,'effective_attempt_number':effective.number if effective else None,'server_time':now(db)}
 def views(at): return [w.AttemptView(a['attempt_number'],a['state'],a['invalid']) for a in at]
 def task_command(db,actor,key,tid,action,p,attempt_id=None):
     execution_lock(db)
@@ -377,15 +380,28 @@ def task_command(db,actor,key,tid,action,p,attempt_id=None):
             a=add(db,m.attempt,task_id=tid,attempt_number=w.next_attempt_number(views(at)),performer_id=actor['id'],requested_by=actor['id'],state=w.A_RUNNING,allocated_seconds=p['allocated_seconds'],started_at=stamp); before_a=None
         else:
             if not last or last['state']!=w.A_NOT_STARTED: fail('INVALID_STATE_TRANSITION','Prepared attempt missing')
-            if p.get('allocated_seconds') not in (None,last['allocated_seconds']): fail('INVALID_REQUEST','Prepared duration cannot be changed at Start')
-            a=change(db,m.attempt,last['id'],performer_id=actor['id'],state=w.A_RUNNING,started_at=stamp)
+            a=change(db,m.attempt,last['id'],performer_id=actor['id'],state=w.A_RUNNING,started_at=stamp,allocated_seconds=p.get('allocated_seconds') or last['allocated_seconds'])
         new=change(db,m.task,tid,**values)
     elif action=='retake':
         state=w.retake(t['status'],opened,last['attempt_number'] if last else 0,p['expected_last']); a=add(db,m.attempt,task_id=tid,attempt_number=w.next_attempt_number(views(at)),requested_by=actor['id'],state=w.A_NOT_STARTED,allocated_seconds=p.get('allocated_seconds') or last['allocated_seconds']); before_a=None; new=change(db,m.task,tid,status=state)
+    elif action=='finish':
+        if not last or last['id']!=attempt_id: fail('STALE_ATTEMPT','Attempt is not current')
+        w.complete(t['status'],last['state'])
+        chosen=selection_for_task(db,tid)
+        if not chosen or chosen['id']!=p['selection_id'] or chosen['actor_id']!=actor['id']: fail('STALE_SELECTION','Finish requires current selection')
+        if last['finished_at'] is None:
+            a=change(db,m.attempt,last['id'],finished_at=now(db))
+            audit(db,actor,key,'finish',m.attempt,a['id'],last,a)
+        return detail(db,tid,actor)
     elif action in ('complete','abort'):
         if not last or last['id']!=attempt_id: fail('STALE_ATTEMPT','Attempt is not current')
         state,astate=w.complete(t['status'],last['state']) if action=='complete' else w.abort(t['status'],last['state'],views(at),reason or '')
-        vals={'state':astate,'ended_at':now(db)}
+        if action=='complete' and (p.get('selection_id') is not None or last['finished_at'] is not None):
+            chosen=selection_for_task(db,tid)
+            if not chosen or chosen['id']!=p.get('selection_id') or chosen['actor_id']!=actor['id']: fail('STALE_SELECTION','Completion requires current selection')
+            if last['finished_at'] is None: fail('INVALID_STATE_TRANSITION','Finish execution before confirming')
+            if p.get('cycles') is None or p.get('captured_minutes') is None: fail('INVALID_REQUEST','Confirm cycles and duration')
+        vals={'state':astate,'ended_at':last['finished_at'] or now(db)}
         if action=='complete': vals.update(cycles=p.get('cycles'),captured_minutes=p.get('captured_minutes'))
         else: vals['abort_reason']=reason
         a=change(db,m.attempt,last['id'],**vals)

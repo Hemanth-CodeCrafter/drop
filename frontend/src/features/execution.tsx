@@ -1,0 +1,63 @@
+import {useEffect,useRef,useState} from 'react';
+import {useQuery,useQueryClient} from '@tanstack/react-query';
+import {Link,useParams,useSearchParams} from 'react-router-dom';
+import {useAuth} from '../auth/Auth';
+import {Failure,Notice,Panel} from '../components/ui';
+import type {TaskDetail,Gripper} from '../api/types';
+import {clockText,completionValues,elapsedAt,suggestedMinutes,timerSeconds} from './execution-utils';
+// Commands share one in-flight guard; retry same payload with same key after lost response.
+function useExecutionCommand(){
+ const [busy,setBusy]=useState(false),[error,setError]=useState<unknown>(null);
+ const lock=useRef(false),retry=useRef<{signature:string;key:string}|null>(null);
+ async function run(signature:string,fn:(key:string)=>Promise<void>){if(lock.current)return;lock.current=true;setBusy(true);setError(null);if(retry.current?.signature!==signature)retry.current={signature,key:crypto.randomUUID()};try{await fn(retry.current.key);retry.current=null}catch(e){setError(e)}finally{lock.current=false;setBusy(false)}}
+ return {busy,error,run};
+}
+function readTimer(key:string){try{const n=Number(localStorage.getItem(key));return Number.isInteger(n)&&n>0&&n<=86400?n:240}catch{return 240}}
+function saveTimer(key:string,n:number){try{localStorage.setItem(key,String(n))}catch{/* preferences optional */}}
+export function TaskPage(){const {tid}=useParams();return tid?<Execution key={tid} tid={tid}/>:<Notice>Task not found.</Notice>}
+function Execution({tid}:{tid:string}){
+ const {api,session}=useAuth(),cache=useQueryClient(),scope=session!.user.id;
+ const [params,setParams]=useSearchParams();const [notice,setNotice]=useState('');const cmd=useExecutionCommand();
+ const timerKey=`drop.timer.${scope}`;const [initial]=useState(()=>readTimer(timerKey));
+ const [minutes,setMinutes]=useState(String(Math.floor(initial/60))),[seconds,setSeconds]=useState(String(initial%60).padStart(2,'0'));
+ const [cycles,setCycles]=useState('8'),[recorded,setRecorded]=useState('4');const [dest,setDest]=useState('');
+ const q=useQuery({queryKey:[scope,'task',tid],queryFn:async({signal})=>({task:await api!.task(tid,signal),received:performance.now()}),refetchInterval:2000,refetchIntervalInBackground:true});
+ const t=q.data?.task;const last=t?.attempts.at(-1);
+ const pinned=useRef<string|null>(null);const [stale,setStale]=useState(false);
+ const currentSelection=t?.selected_by_me?t.selection_id:null;
+ const selection=!stale&&(!pinned.current||pinned.current===currentSelection)?currentSelection:null;
+ const active=selection&&last?.state==='in_progress'?last:null;
+ useEffect(()=>{if(currentSelection){if(pinned.current&&pinned.current!==currentSelection)setStale(true);else if(!pinned.current)pinned.current=currentSelection}},[currentSelection]);
+ const grippers=useQuery({queryKey:[scope,'grippers',t?.session_id],queryFn:({signal})=>api!.grippers(t!.session_id,signal),enabled:!!t&&t.status==='completed'});
+ const [tick,setTick]=useState(()=>performance.now());useEffect(()=>{const id=window.setInterval(()=>setTick(performance.now()),200);return()=>clearInterval(id)},[]);
+ const elapsed=active?.started_at&&q.data?elapsedAt(active.started_at,q.data.task.server_time,tick-q.data.received,active.finished_at):0;
+ const remaining=active?active.allocated_seconds-elapsed:0;
+ const audio=useRef<AudioContext|null>(null),alarmed=useRef<string|null>(null);
+ function armAudio(){try{audio.current??=new AudioContext();void audio.current.resume().catch(()=>{})}catch{/* visual alert always available */}}
+ useEffect(()=>{if(!active||active.finished_at||remaining>0||alarmed.current===active.id)return;alarmed.current=active.id;try{const ctx=audio.current;if(!ctx||ctx.state!=='running'){alarmed.current=null;return;}for(let i=0;i<3;i++){const o=ctx.createOscillator(),g=ctx.createGain();o.frequency.value=880;g.gain.value=.12;o.connect(g);g.connect(ctx.destination);o.start(ctx.currentTime+i*.35);o.stop(ctx.currentTime+i*.35+.2)}}catch{/* browser audio may be unavailable */}},[active,remaining]);
+ useEffect(()=>()=>{void audio.current?.close().catch(()=>{})},[]);
+ const seeded=useRef<string|null>(null);useEffect(()=>{if(last?.state==='not_started'&&seeded.current!==last.id){seeded.current=last.id;setMinutes(String(Math.floor(last.allocated_seconds/60)));setSeconds(String(last.allocated_seconds%60).padStart(2,'0'))}if(active?.finished_at&&seeded.current!==`finish:${active.id}`){seeded.current=`finish:${active.id}`;setCycles('8');setRecorded(String(suggestedMinutes(active.allocated_seconds)))}},[last,active]);
+ const previousSelection=useRef<string|null>(null);useEffect(()=>{if(selection)previousSelection.current=selection;else if(t&&previousSelection.current){setNotice(old=>old||'This selection is no longer active. It may have been aborted or completed in another tab.');previousSelection.current=null}},[selection,t]);
+ async function refresh(result:TaskDetail){await cache.cancelQueries({queryKey:[scope,'task',tid]});if(result.selected_by_me&&result.selection_id){pinned.current=result.selection_id;setStale(false)}cache.setQueryData([scope,'task',tid],{task:result,received:performance.now()});if(result.notice)setNotice(result.notice.message);else if(result.status==='completed'&&!result.selected_by_me)setNotice('Completed result saved.');try{localStorage.setItem(`drop.execution.${scope}`,crypto.randomUUID())}catch{}await cache.invalidateQueries({queryKey:[scope]})}
+ useEffect(()=>{const onStorage=(e:StorageEvent)=>{if(e.key===`drop.execution.${scope}`)void cache.invalidateQueries({queryKey:[scope]})};window.addEventListener('storage',onStorage);return()=>window.removeEventListener('storage',onStorage)},[scope,cache]);
+ const auto=useRef(false);useEffect(()=>{if(!t||auto.current||params.get('pick')!=='1')return;auto.current=true;setParams({}, {replace:true});if(t.available_to_pick)void cmd.run(`pick:${tid}`,async key=>refresh(await api!.pickTask(tid,key)))},[t,params]);
+ const duration=timerSeconds(minutes,seconds),values=completionValues(cycles,recorded);
+ if(q.isPending)return <Notice>Loading task…</Notice>;if(!t)return <Failure error={q.error} retry={()=>void q.refetch()}/>;
+ const run=(sig:string,fn:(key:string)=>Promise<TaskDetail>)=>void cmd.run(sig,async key=>refresh(await fn(key)));
+ const select=()=>{setNotice('');run(`pick:${tid}`,key=>api!.pickTask(tid,key))};
+ function abort(){if(selection&&window.confirm(active?'Abort this attempt? No productivity will be recorded for this attempt.':'Release this selection?'))run(`leave:${selection}`,key=>api!.leaveTask(tid,selection!,key))}
+ function start(){if(!duration||!selection)return;armAudio();run(`start:${selection}:${duration}`,async key=>{const x=await api!.startTask(tid,t!.allocation_id,selection,duration,key);saveTimer(timerKey,duration);return x})}
+ function retake(allocation:Gripper['id']){if(!last)return;void cmd.run(`retake:${allocation}:${last.attempt_number}`,async key=>{const result=await api!.retakeTask(tid,allocation,last.attempt_number,key);if(result.id!==tid){window.location.assign(`/tasks/${result.id}?pick=1`);return}await refresh(result);setNotice('Retake prepared. Pick it to start a new attempt with the same Task ID.')})}
+ return <div className="space-y-4"><Link to="/" className="text-action">← Workspace</Link>{notice&&<Notice>{notice}</Notice>}{(q.isError||q.fetchStatus==='paused')&&<Notice>Connection unavailable. Showing the last known execution state; reconnect before submitting changes. The server clock continues.</Notice>}{cmd.error!=null&&<Failure error={cmd.error}/>}<Panel><p className="muted">Equipment prefix {t.gripper_allocation.prefix} · {active?.finished_at?'Awaiting completion confirmation':t.status.replaceAll('_',' ')}</p><h1>{t.provisional_title??t.title}</h1>{t.provisional_task_id&&<Notice>Provisional Task ID — permanently recorded only on completion.</Notice>}
+ <p>UMI {t.gripper_allocation.umi_left??'unknown'} / {t.gripper_allocation.umi_right??'unknown'} · Trinet {t.gripper_allocation.trinet??'—'}</p>
+ <fieldset disabled={cmd.busy||q.isError||q.fetchStatus==='paused'} className="space-y-3 mt-4">
+ {stale&&currentSelection&&<><Notice>A newer selection exists. This tab cannot control it until you explicitly recover it.</Notice><button className="secondary" onClick={()=>{pinned.current=currentSelection;setStale(false);setNotice('Recovered current selection.');armAudio()}}>Recover current selection</button></>}
+ {!selection&&!t.available_to_pick&&['pending','incomplete','retake_ready','in_progress'].includes(t.status)&&!currentSelection&&<Notice>This task is not currently available to pick. It may be selected by another operator or the session may be closed.</Notice>}
+ {!selection&&t.available_to_pick&&<button className="primary" onClick={select}>{t.status==='incomplete'?'Start Again / Pick':t.status==='retake_ready'?'Pick retake':'Pick task'}</button>}
+ {selection&&!active&&<><h2>Set countdown</h2><div className="grid grid-cols-2 gap-3"><div><label htmlFor="timer-min">Minutes</label><input id="timer-min" type="number" min="0" max="1440" value={minutes} onChange={e=>setMinutes(e.target.value)}/></div><div><label htmlFor="timer-sec">Seconds</label><input id="timer-sec" type="number" min="0" max="59" value={seconds} onChange={e=>setSeconds(e.target.value)}/></div></div><button className="primary" disabled={!duration} onClick={start}>Start</button><button className="secondary ml-2" onClick={abort}>Release selection</button></>}
+ {active&&!active.finished_at&&<><div className="text-center py-5"><p>{remaining>0?'Remaining':'Time’s up · Overtime'}</p><p className={`text-5xl font-bold tabular-nums ${remaining<=0?'text-red-700':''}`}>{clockText(remaining>0?Math.ceil(remaining):-remaining)}</p><p>Allocated {clockText(active.allocated_seconds)} · Elapsed {clockText(elapsed)}</p></div><button className="primary" onClick={()=>run(`finish:${active.id}`,key=>api!.finishAttempt(active.id,selection!,key))}>Finish</button><button className="secondary ml-2" onClick={abort}>Abort</button><button className="secondary ml-2" onClick={armAudio}>Enable alarm sound</button></>}
+ {active?.finished_at&&<><h2>Confirm completion</h2><p>Allocated {clockText(active.allocated_seconds)} · Actual {clockText(active.elapsed_seconds??elapsed)}</p><label htmlFor="cycles">Completed cycles</label><input id="cycles" type="number" min="0" step="1" value={cycles} onChange={e=>setCycles(e.target.value)}/><label htmlFor="captured">Recorded duration (minutes)</label><input id="captured" type="number" min="0" step="0.5" value={recorded} onChange={e=>setRecorded(e.target.value)}/><button className="primary" disabled={!values} onClick={()=>{if(values)run(`complete:${active.id}:${values.cycles}:${values.minutes}`,key=>api!.completeAttempt(active.id,selection!,values.cycles,values.minutes,key))}}>Confirm completion</button><button className="secondary ml-2" onClick={abort}>Abort</button></>}
+ {t.session_open!==false&&t.status==='completed'&&last&&<><button className="primary" onClick={()=>retake(t.allocation_id)}>Retake</button><div><label htmlFor="repeat-equipment">Repeat with different equipment</label><select id="repeat-equipment" value={dest} onChange={e=>setDest(e.target.value)}><option value="">Select equipment</option>{grippers.data?.filter(x=>x.id!==t.allocation_id).map(x=><option key={x.id} value={x.id}>{x.prefix} · UMI {x.umi_left}/{x.umi_right}</option>)}</select><button className="secondary mt-2" disabled={!dest} onClick={()=>retake(dest)}>Create repeat task</button></div></>}
+ {t.session_open!==false&&t.status==='pending'&&!active&&<button className="secondary" onClick={()=>{if(window.confirm('Delete this unstarted task?'))run(`delete:${tid}`,key=>api!.deleteTask(tid,key))}}>Delete unstarted task</button>}
+ </fieldset></Panel><Panel><h2>Attempt history</h2>{!t.attempts.length?<p>No attempts yet.</p>:<ul className="divide-y">{t.attempts.map(a=><li className="py-3" key={a.id}>Attempt {a.attempt_number} · {a.state.replaceAll('_',' ')}{a.attempt_number===t.effective_attempt_number?' · Effective result':''}<p className="muted">Elapsed: {a.elapsed_seconds??'—'} seconds · Captured: {a.captured_minutes??'—'} min · Cycles: {a.cycles??'—'}</p>{a.device?<p className="muted">Recorded equipment: UMI {a.device.umi_left??'unknown'} / {a.device.umi_right??'unknown'} · Trinet {a.device.trinet??'—'} · SD {a.device.sd_cards?.join(', ')||'—'}</p>:<p className="muted">No historical equipment snapshot recorded for this attempt.</p>}</li>)}</ul>}</Panel></div>
+}

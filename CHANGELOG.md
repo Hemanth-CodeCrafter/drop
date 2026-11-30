@@ -93,3 +93,8 @@ See `docs/PHASE23_REPORT.md` for approved requirements, API contract, migration,
 - Free-text environment/workstation entry with server-normalized session-scoped resolution, separate physical equipment/prefix form, previous equipment suggestions, stale-safe audited corrections and attempt snapshots.
 - New additive migration `0006_workspace_equipment`; previous five unchanged. Narrow allocation-column update permissions with defensive trigger, no new general catalogue privilege.
 - Backend 81 passed locally, 60 PostgreSQL tests skipped; 141 backend + 42 frontend tests expected on CI. Standalone strict TypeScript and nine Node assertions passed. Full frontend tests/typecheck/build blocked locally by unavailable npm dependencies. No files removed.
+
+## Phase 3F — execution candidate
+- Added operator countdown, separate Finish and Confirm, editable default cycles and rounded captured duration, abort, retake and cross-tab recovery.
+- Added migration 0007, narrow runtime grants and regression tests; earlier migrations unchanged.
+- Local backend: 83 passed, 64 skipped. Strict standalone TS and 11 Node assertions passed; full frontend and PostgreSQL CI pending. Target 200 tests. See docs/PHASE3F_REPORT.md.
