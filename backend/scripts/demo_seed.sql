@@ -9,4 +9,10 @@ INSERT INTO "drop".environment(id,name,normalized_name) VALUES(gen_random_uuid()
 INSERT INTO "drop".workstation(id,environment_id,name) SELECT gen_random_uuid(),id,'Conveyor table' FROM "drop".environment WHERE normalized_name='demo kitchen';
 INSERT INTO "drop".operation(id,code,name,pattern,title_template) VALUES(gen_random_uuid(),'DEMO_SINGLE','Wiping','single','{operation} the {workstation} with {materials}');
 INSERT INTO "drop".operation(id,code,name,pattern,group_size,title_template) VALUES(gen_random_uuid(),'DEMO_PAIR','Sorting','group',2,'{operation} {materials} on the {workstation}');
+-- A role-based activity: two materials, exactly one task for Water + Kettle.
+INSERT INTO "drop".operation(id,code,name,pattern,title_template) VALUES(gen_random_uuid(),'DEMO_POUR','Pouring','roles','POURING {content} INTO THE {destination}');
+INSERT INTO "drop".operation_role(operation_id,role_key,position)
+SELECT id,'content',1 FROM "drop".operation WHERE code='DEMO_POUR';
+INSERT INTO "drop".operation_role(operation_id,role_key,position)
+SELECT id,'destination',2 FROM "drop".operation WHERE code='DEMO_POUR';
 COMMIT;

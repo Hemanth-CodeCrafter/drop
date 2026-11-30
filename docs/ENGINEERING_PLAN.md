@@ -1,3 +1,5 @@
+> **Phase 2.3 plan update:** after Phase 3B merge, revise backend for provisional Pick, completion-only Task IDs, switching/abort notification, and equipment entry by operator/supervisor. Then Phase 3D dashboard/site management, 3E generation, 3F execution/notifications, 3G history; Phase 3C auth simplification postponed until before 3H integrated acceptance. 3D and later not yet implemented. See [PHASE23_REPORT.md](PHASE23_REPORT.md).
+
 > **Phase 2.2 precedence:** the earlier session-wide prefix/counter and duplicate scope are superseded by the approved session-scoped gripper allocation identity and per-allocation sequence. See [PHASE22_REPORT.md](PHASE22_REPORT.md) for the current business decisions, schema/API changes, migration policy and unresolved items. The remainder of this document preserves earlier planning context.
 
 > Historical foundation plan. Current status and tests are in `PHASE21_REPORT.md` and `TEST_RESULTS.txt`; old milestones and counts below are not current.

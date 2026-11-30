@@ -10,6 +10,9 @@ ROLES = (OPERATOR, SUPERVISOR, ADMIN)
 
 # action -> (roles allowed, operator must be assigned to session, operator must own the attempt)
 _RULES: dict[str, tuple[frozenset[str], bool, bool]] = {
+    "allocate_equipment": (frozenset(ROLES), True, False), # approved equipment entry
+    "pick":             (frozenset(ROLES), True, False),
+    "leave":            (frozenset(ROLES), False, False), # selection ownership checked in service
     "start":            (frozenset(ROLES), True, False),                       # approved
     "start_again":      (frozenset(ROLES), True, False),                       # provisional
     "retake":           (frozenset(ROLES), True, False),                       # provisional

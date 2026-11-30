@@ -139,3 +139,41 @@ def test_allocation_required_api_contract():
 def test_workstation_required_when_title_references_it():
     op=g.OperationSpec('wipe','Wiping',g.SINGLE,title_template='{operation} the {workstation} with {materials}')
     with pytest.raises(DomainError): g.generate(g.GenerationRequest(op,'env',None,materials=('Yellow napkin',)))
+
+
+def test_phase23_pick_and_start_contract():
+    from app.main import StartPicked, Leave, AllocationInput
+    from pydantic import ValidationError
+    paths=Client(app).get('/openapi.json').json()['paths']
+    assert '/api/v1/tasks/{tid}/pick' in paths and '/api/v1/tasks/{tid}/leave' in paths
+    assert Client(app).post(f'/api/v1/tasks/{uuid4()}/pick').status_code==401
+    with pytest.raises(ValidationError): StartPicked(allocation_id=uuid4(),allocated_seconds=60)
+    with pytest.raises(ValidationError): Leave()
+    assert AllocationInput(prefix='A',umi_left='31',umi_right='32',trinet='17',sd_cards=['21','E4']).sd_cards==['21','E4']
+
+
+def test_five_then_five_single_batch_isolation():
+    op=g.OperationSpec('single','Wiping',g.SINGLE)
+    first=g.generate(g.GenerationRequest(op,'env',None,materials=tuple(f'Material {i}' for i in range(5))))
+    second=g.generate(g.GenerationRequest(op,'env',None,materials=tuple(f'Material {i}' for i in range(5,10))),{t.dup_key for t in first.created})
+    assert len(first.created)==len(second.created)==5 and not second.skipped
+    assert all(int(t.materials[0][1].split()[-1])>=5 for t in second.created)
+
+
+def test_explicit_cross_batch_pairs_only():
+    op=g.OperationSpec('pair','Sorting',g.GROUP,2)
+    keys=set()
+    for materials,expected,skipped in [(('A','B','C'),3,0),(('D','E'),1,0),(('A','B','C','D','E'),6,4)]:
+        result=g.generate(g.GenerationRequest(op,'env',None,materials=materials),keys)
+        assert len(result.created)==expected and len(result.skipped)==skipped
+        keys.update(t.dup_key for t in result.created)
+    assert len(keys)==10
+
+
+def test_kettle_water_role_operation_not_pair_generation():
+    op=g.OperationSpec('pour','Pouring',g.ROLES,role_keys=('content','destination'),title_template='POURING {content} INTO THE {destination}')
+    req=g.GenerationRequest(op,'env',None,role_materials={'content':('Water',),'destination':('Kettle',)})
+    result=g.generate(req)
+    assert len(result.created)==1
+    assert result.created[0].title_body=='POURING WATER INTO THE KETTLE'
+    assert result.created[0].materials==(('content','Water'),('destination','Kettle'))

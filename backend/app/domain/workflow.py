@@ -17,7 +17,7 @@ A_NOT_STARTED, A_RUNNING, A_COMPLETED, A_ABORTED = "not_started", "in_progress",
 @dataclass(frozen=True)
 class StartOutcome:
     task_state: str
-    allocate_task_id: bool   # first Start only
+    allocate_task_id: bool   # compatibility flag: always False; Complete assigns ID
     create_attempt: bool     # False when a not-started attempt (retake) already exists
 
 
@@ -39,7 +39,7 @@ def _open(session_open: bool) -> None:
 
 
 def start(task: str, session_open: bool, operator_has_running: bool = False) -> StartOutcome:
-    """Start a pending task (first start: allocate ID + create attempt 1) or start the
+    """Start a pending task (create attempt, no permanent ID) or start the
     not-started attempt created by a Retake (no new ID, no new attempt)."""
     _open(session_open)
     if task in (IN_PROGRESS, COMPLETED):
@@ -48,8 +48,7 @@ def start(task: str, session_open: bool, operator_has_running: bool = False) -> 
         raise DomainError(TASK_NOT_STARTABLE, f"Cannot start a task that is {task}")
     if operator_has_running:
         raise DomainError(OPERATOR_ALREADY_RUNNING, "Operator already has a running attempt")
-    first = task == PENDING
-    return StartOutcome(IN_PROGRESS, allocate_task_id=first, create_attempt=task != RETAKE_READY)
+    return StartOutcome(IN_PROGRESS, allocate_task_id=False, create_attempt=task != RETAKE_READY)
 
 
 def start_again(task: str, session_open: bool, operator_has_running: bool = False) -> str:
