@@ -1,3 +1,5 @@
+> **Phase 2.2 precedence:** the earlier session-wide prefix/counter and duplicate scope are superseded by the approved session-scoped gripper allocation identity and per-allocation sequence. See [PHASE22_REPORT.md](PHASE22_REPORT.md) for the current business decisions, schema/API changes, migration policy and unresolved items. The remainder of this document preserves earlier planning context.
+
 # DROP: decisions register
 
 > Historical foundation register. The consolidated context and subsequent Phase 2/2.1 implementation reports take precedence. A developer-marked approval is not independent business confirmation.
