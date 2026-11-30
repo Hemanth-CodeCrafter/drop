@@ -2,7 +2,7 @@
 from hashlib import sha256
 from uuid import uuid4
 import json
-from sqlalchemy import select, insert, update, func, text
+from sqlalchemy import select, insert, update, delete, func, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from fastapi.encoders import jsonable_encoder
 from . import models as m
@@ -37,7 +37,7 @@ def authorize_replay(db,actor,scope,payload):
         permit(db,actor,'open_session'); return
     action,ident,*rest=scope
     if action == 'allocate':
-        permit(db,actor,'manage_catalogue',ident); return
+        permit(db,actor,'allocate_equipment',ident); return
     if action in ('generate','close','reopen'):
         permit(db,actor,action if action=='generate' else action+'_session',ident); return
     t=one(db,m.task,ident)
@@ -62,6 +62,10 @@ def command(db,actor,key,scope,payload,fn):
     if existing:
         if existing['request_hash']!=digest: fail('IDEMPOTENCY_CONFLICT','Key already used for another request')
         authorize_replay(db,current,scope,payload)
+        if isinstance(scope,list) and scope[0]=='pick':
+            active=selection_for_actor(db,current['id'])
+            if not active or str(active['id'])!=existing['response_json'].get('selection_id'):
+                fail('STALE_SELECTION','Selection has changed; pick the task again')
         return existing['response_json']
     result=jsonable_encoder(fn())
     db.execute(insert(m.idempotency).values(user_id=actor['id'],key=key,request_hash=digest,status_code=200,response_json=result))
@@ -77,11 +81,14 @@ def session_open(db,actor,key,p):
         result=dict(created); audit(db,actor,key,'open_session',m.work_session,result['id'],None,result); return result
     return dict(db.execute(select(m.work_session).where(m.work_session.c.session_date==p['session_date'],m.work_session.c.shift_id==shift['id'],m.work_session.c.site_id==site['id'])).mappings().one())
 def session_transition(db,actor,key,sid,action,reason=None):
+    execution_lock(db)
     s=one(db,m.work_session,sid,True); permit(db,actor,action+'_session',sid)
     if action=='close':
         if s['status']!='open': fail('INVALID_STATE_TRANSITION','Already closed')
         running=db.scalar(select(m.attempt.c.id).join(m.task,m.task.c.id==m.attempt.c.task_id).where(m.task.c.session_id==sid,m.attempt.c.state==w.A_RUNNING).limit(1))
         if running: fail('INVALID_STATE_TRANSITION','Running attempts prevent closure')
+        for selected in rows(db,select(m.selection).join(m.allocation,m.allocation.c.id==m.selection.c.allocation_id).where(m.allocation.c.session_id==sid)):
+            release_selection(db,actor,key,selected,'Session closed')
         result=change(db,m.work_session,sid,status='closed',closed_at=now(db),closed_by=actor['id'])
     else:
         if s['status']!='closed' or not reason or not reason.strip(): fail('INVALID_STATE_TRANSITION','Closed session and reason required')
@@ -89,14 +96,14 @@ def session_transition(db,actor,key,sid,action,reason=None):
     audit(db,actor,key,action+'_session',m.work_session,sid,s,result,reason); return result
 
 def create_allocation(db,actor,key,sid,p):
-    session=one(db,m.work_session,sid,True); permit(db,actor,'manage_catalogue',sid)
+    session=one(db,m.work_session,sid,True); permit(db,actor,'allocate_equipment',sid)
     if session['status']!='open': fail('SESSION_CLOSED','Session is closed')
     left=p['umi_left'].strip(); right=p['umi_right'].strip()
     if not left or not right or left==right: fail('INVALID_REQUEST','Two distinct gripper identifiers required')
     # A physical gripper must not be registered under multiple letters in this session.
     for existing in rows(db,select(m.allocation).where(m.allocation.c.session_id==sid)):
         if existing['prefix']==p['prefix'] or {left,right}.intersection({existing['umi_left'],existing['umi_right']}): fail('DATA_CONFLICT','Prefix or equipment already allocated')
-    result=add(db,m.allocation,session_id=sid,prefix=p['prefix'],umi_left=left,umi_right=right)
+    result=add(db,m.allocation,session_id=sid,prefix=p['prefix'],umi_left=left,umi_right=right,trinet=p.get('trinet'),sd_cards=p.get('sd_cards'))
     audit(db,actor,key,'allocate',m.allocation,result['id'],None,result); return result
 
 def selected_allocation(db,sid,ident,verified=False):
@@ -157,15 +164,95 @@ def repeat_on_gripper(db,actor,key,source,allocation,p):
     audit(db,actor,key,'repeat_on_gripper',m.task,new['id'],None,new|{'source_task_id':source['id']})
     return detail(db,new['id'])|{'repeat_source_task_id':source['id']}
 
-def detail(db,tid):
+def execution_lock(db):
+    """Pilot-wide short transaction lock for task selection/switch/commands/closure.
+
+    Acquired before session/task locks, never held during physical work. A global
+    lock deliberately avoids cross-session deadlocks when a pick aborts old work.
+    """
+    db.execute(select(func.pg_advisory_xact_lock(24023,1)))
+
+def selection_for_actor(db,actor_id):
+    return next(iter(rows(db,select(m.selection).where(m.selection.c.actor_id==actor_id))),None)
+
+def selection_for_task(db,tid):
+    return next(iter(rows(db,select(m.selection).where(m.selection.c.task_id==tid))),None)
+
+def release_selection(db,actor,key,selected,reason):
+    if selected:
+        db.execute(delete(m.selection).where(m.selection.c.id==selected['id']))
+        audit(db,actor,key,'release_selection',m.selection,selected['id'],selected,None,reason)
+
+def selection_response(db,tid,actor,notice=None):
+    result=detail(db,tid,actor)
+    return result|{'notice':notice}
+
+def reserve_selection(db,actor,key,t):
+    selected=add(db,m.selection,actor_id=actor['id'],task_id=t['id'],allocation_id=t['allocation_id'])
+    audit(db,actor,key,'pick',m.selection,selected['id'],None,selected)
+    return selected
+
+def pick_task(db,actor,key,tid):
+    execution_lock(db)
+    t=one(db,m.task,tid); session=one(db,m.work_session,t['session_id'],True); t=one(db,m.task,tid,True)
+    permit(db,actor,'pick',session['id'])
+    if session['status']!='open': fail('SESSION_CLOSED','Session is closed')
+    selected_allocation(db,session['id'],t['allocation_id'],verified=True)
+    prior=selection_for_actor(db,actor['id'])
+    if prior and prior['task_id']==tid:
+        return selection_response(db,tid,actor)
+    if t['status'] not in (w.PENDING,w.INCOMPLETE,w.RETAKE_READY): fail('INVALID_STATE_TRANSITION','Task is not available to pick')
+    occupied=next(iter(rows(db,select(m.selection).where(m.selection.c.allocation_id==t['allocation_id']))),None)
+    if occupied and occupied['actor_id']!=actor['id']: fail('EQUIPMENT_BUSY','Equipment is already selected by another user')
+    notice=None
+    if prior:
+        old=one(db,m.task,prior['task_id'])
+        if old['status']==w.IN_PROGRESS:
+            running=next(iter(rows(db,select(m.attempt).where(m.attempt.c.task_id==old['id'],m.attempt.c.state==w.A_RUNNING))),None)
+            if not running or running['performer_id']!=actor['id']: fail('INVALID_STATE_TRANSITION','Previous attempt cannot be safely aborted')
+            old_result=task_command(db,actor,key,old['id'],'abort',{'reason':'Operator picked another task'},running['id'])
+            returned=old_result['status']==w.INCOMPLETE
+            notice={'code':'PREVIOUS_TASK_ABORTED','task_uuid':old['id'],'title':old['title_body'],'returned_to_available':returned,'message':'Previous task aborted and returned to the available tasks list.' if returned else 'Previous retake aborted. Earlier completed result retained.'}
+        else:
+            release_selection(db,actor,key,prior,'Operator picked another task before Start')
+            notice={'code':'PREVIOUS_SELECTION_RELEASED','task_uuid':old['id'],'title':old['title_body'],'returned_to_available':True,'message':'Previous task selection released. No attempt was started.'}
+    reserve_selection(db,actor,key,t)
+    return selection_response(db,tid,actor,notice)
+
+def leave_task(db,actor,key,tid,p):
+    execution_lock(db)
+    t=one(db,m.task,tid); one(db,m.work_session,t['session_id'],True); t=one(db,m.task,tid,True)
+    permit(db,actor,'leave',t['session_id'])
+    selected=selection_for_task(db,tid)
+    if not selected or selected['actor_id']!=actor['id'] or selected['id']!=p['selection_id']:
+        fail('STALE_SELECTION','Task selection no longer active')
+    if t['status']==w.IN_PROGRESS:
+        running=next(iter(rows(db,select(m.attempt).where(m.attempt.c.task_id==tid,m.attempt.c.state==w.A_RUNNING))),None)
+        if not running or running['performer_id']!=actor['id']: fail('INVALID_STATE_TRANSITION','No owned running attempt')
+        result=task_command(db,actor,key,tid,'abort',{'reason':'Operator left task'},running['id'])
+        returned=result['status']==w.INCOMPLETE
+        return result|{'notice':{'code':'TASK_ABORTED','task_uuid':tid,'returned_to_available':returned,'message':'Task aborted and returned to the available tasks list.' if returned else 'Retake aborted. Earlier completed result retained.'}}
+    release_selection(db,actor,key,selected,'Operator left task before Start')
+    return selection_response(db,tid,actor,{'code':'SELECTION_RELEASED','task_uuid':tid,'returned_to_available':True,'message':'Task selection released. No attempt was started.'})
+
+def detail(db,tid,actor=None):
     t=one(db,m.task,tid); at=rows(db,select(m.attempt).where(m.attempt.c.task_id==tid).order_by(m.attempt.c.attempt_number)); effective=w.effective_attempt(views(at))
     devices={d['attempt_id']:d for d in rows(db,select(m.device).join(m.attempt,m.attempt.c.id==m.device.c.attempt_id).where(m.attempt.c.task_id==tid))}
     for a in at:
         a['device']=devices.get(a['id'])
         a['elapsed_seconds']=w.elapsed_seconds(a['started_at'],a['ended_at']) if a['ended_at'] else None
-    return {**t,'gripper_allocation':one(db,m.allocation,t['allocation_id']),'task_id':task_code(t['task_prefix'],t['task_seq']) if t['task_seq'] else None,'title':display_title(t['title_body'],t['task_prefix'],t['task_seq']),'time_slot':time_slot(t['first_started_at']) if t['first_started_at'] else None,'materials':rows(db,select(m.material).where(m.material.c.task_id==tid).order_by(m.material.c.position)),'attempts':at,'effective_attempt_number':effective.number if effective else None,'server_time':now(db)}
+    allocation=one(db,m.allocation,t['allocation_id'])
+    occupied=next(iter(rows(db,select(m.selection).where(m.selection.c.allocation_id==t['allocation_id']))),None)
+    selected=occupied if occupied and occupied['task_id']==tid else None
+    owned=selected if actor and selected and selected['actor_id']==actor['id'] else None
+    available=(t['status'] in (w.PENDING,w.INCOMPLETE,w.RETAKE_READY) and not selected
+               and (not occupied or (actor is not None and occupied['actor_id']==actor['id']))
+               and one(db,m.work_session,t['session_id'])['status']=='open')
+    provisional=task_code(allocation['prefix'],allocation['next_task_seq']) if owned and t['task_seq'] is None else None
+    return {**t,'selection_id':owned['id'] if owned else None,'selected_by_me':bool(owned),'provisional_task_id':provisional,'provisional_title':display_title(t['title_body'],allocation['prefix'],allocation['next_task_seq']) if provisional else None,'available_to_pick':available,'gripper_allocation':allocation,'task_id':task_code(t['task_prefix'],t['task_seq']) if t['task_seq'] else None,'title':display_title(t['title_body'],t['task_prefix'],t['task_seq']),'time_slot':time_slot(t['first_started_at']) if t['first_started_at'] else None,'materials':rows(db,select(m.material).where(m.material.c.task_id==tid).order_by(m.material.c.position)),'attempts':at,'effective_attempt_number':effective.number if effective else None,'server_time':now(db)}
 def views(at): return [w.AttemptView(a['attempt_number'],a['state'],a['invalid']) for a in at]
 def task_command(db,actor,key,tid,action,p,attempt_id=None):
+    execution_lock(db)
     initial=one(db,m.task,tid); s=one(db,m.work_session,initial['session_id'],True); t=one(db,m.task,tid,True)
     at=rows(db,select(m.attempt).where(m.attempt.c.task_id==tid).order_by(m.attempt.c.attempt_number).with_for_update()); last=at[-1] if at else None
     permit(db,actor,{'delete':'delete_pending'}.get(action,action),s['id'],last['performer_id'] if last else None)
@@ -179,11 +266,14 @@ def task_command(db,actor,key,tid,action,p,attempt_id=None):
             return repeat_on_gripper(db,actor,key,t,selected,p)
     opened=s['status']=='open'; reason=p.get('reason'); a=None; before_a=last
     if action=='start':
+        chosen=selection_for_task(db,tid)
+        token=p.get('selection_id')
+        if token is None or not chosen or chosen['id']!=token or chosen['actor_id']!=actor['id']:
+            fail('STALE_SELECTION','Start requires the current Pick selection token')
         running=db.scalar(select(m.attempt.c.id).where(m.attempt.c.performer_id==actor['id'],m.attempt.c.state==w.A_RUNNING).limit(1))
         outcome=w.start(t['status'],opened,bool(running)); stamp=now(db)
         values={'status':outcome.task_state}
-        if outcome.allocate_task_id:
-            values.update(task_prefix=allocation['prefix'],task_seq=allocation['next_task_seq'],first_started_at=stamp); change(db,m.allocation,allocation['id'],next_task_seq=allocation['next_task_seq']+1)
+        if t['first_started_at'] is None: values['first_started_at']=stamp
         if outcome.create_attempt:
             if p.get('allocated_seconds') is None: fail('INVALID_REQUEST','Allocated seconds required for new attempt')
             a=add(db,m.attempt,task_id=tid,attempt_number=w.next_attempt_number(views(at)),performer_id=actor['id'],requested_by=actor['id'],state=w.A_RUNNING,allocated_seconds=p['allocated_seconds'],started_at=stamp); before_a=None
@@ -200,19 +290,31 @@ def task_command(db,actor,key,tid,action,p,attempt_id=None):
         vals={'state':astate,'ended_at':now(db)}
         if action=='complete': vals.update(cycles=p.get('cycles'),captured_minutes=p.get('captured_minutes'))
         else: vals['abort_reason']=reason
-        a=change(db,m.attempt,last['id'],**vals); new=change(db,m.task,tid,status=state)
+        a=change(db,m.attempt,last['id'],**vals)
+        task_values={'status':state}
+        if action=='complete' and t['task_seq'] is None:
+            task_values.update(task_prefix=allocation['prefix'],task_seq=allocation['next_task_seq'])
+            change(db,m.allocation,allocation['id'],next_task_seq=allocation['next_task_seq']+1)
+        new=change(db,m.task,tid,**task_values)
+        release_selection(db,actor,key,selection_for_task(db,tid),action)
         if action=='complete':
             equipment=dict(p.get('device') or {})
             for field in ('umi_left','umi_right'):
                 if allocation[field] is not None and equipment.get(field) not in (None,allocation[field]): fail('INVALID_REQUEST','Recorded gripper differs from task allocation')
                 if allocation[field] is not None: equipment[field]=allocation[field]
+            # Optional recording defaults can be supplied when equipment is entered;
+            # actual SD/Trinet values may be overridden per attempt.
+            for field in ('trinet','sd_cards'):
+                if equipment.get(field) is None: equipment[field]=allocation[field]
             device=dict(db.execute(insert(m.device).values(attempt_id=a['id'],**equipment).returning(m.device)).mappings().one())
             audit(db,actor,key,'record_device',m.device,a['id'],None,device)
     elif action=='delete':
+        release_selection(db,actor,key,selection_for_task(db,tid),'Task deleted')
         new=change(db,m.task,tid,status=w.delete(t['status']),deleted_at=now(db))
     elif action=='void':
+        release_selection(db,actor,key,selection_for_task(db,tid),'Task voided')
         new=change(db,m.task,tid,status=w.void(t['status'],any(x['state']==w.A_RUNNING for x in at),reason or ''),void_reason=reason)
     else: fail('INVALID_REQUEST','Unknown command')
     audit(db,actor,key,action,m.task,tid,t,new,reason)
     if a: audit(db,actor,key,action,m.attempt,a['id'],before_a,a,reason)
-    return detail(db,tid)
+    return detail(db,tid,actor)

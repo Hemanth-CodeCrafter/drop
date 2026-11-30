@@ -68,7 +68,22 @@ def setup(pg):
 
 def gen(pg,a,sid,p,key):
     with pg.begin() as db: return s.command(db,a,key,['generate',sid],p,lambda:s.generate_batch(db,a,key,sid,p))
+def pick(pg,a,tid,key):
+    with pg.begin() as db:
+        return s.command(db,a,key,['pick',tid],{},lambda:s.pick_task(db,a,key,tid))
+
+def leave(pg,a,tid,token,key):
+    with pg.begin() as db:
+        payload={'selection_id':token}
+        return s.command(db,a,key,['leave',tid],payload,lambda:s.leave_task(db,a,key,tid,payload))
+
 def cmd(pg,a,tid,action,p,key,aid=None):
+    from uuid import UUID
+    # Existing execution tests explicitly select before Start, matching the new API.
+    # New lifecycle tests pass the real selection token to exercise stale-tab behavior.
+    if action=='start' and 'selection_id' not in p:
+        chosen=pick(pg,a,tid,'pick-'+key)
+        p=p|{'selection_id':UUID(chosen['selection_id'])}
     with pg.begin() as db:
         if action in ('start','retake') and 'allocation_id' not in p: p=p|{'allocation_id':s.one(db,m.task,tid)['allocation_id']}
         return s.command(db,a,key,[action,tid,aid],p,lambda:s.task_command(db,a,key,tid,action,p,aid))
@@ -94,10 +109,10 @@ def test_start_and_retake(pg,setup):
     a,b,sid,p=setup
     from uuid import UUID
     tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id'])
-    first=cmd(pg,a,tid,'start',{'allocated_seconds':180},'start'); assert first['task_id']=='A-01'
+    first=cmd(pg,a,tid,'start',{'allocated_seconds':180},'start'); assert first['task_id'] is None and first['provisional_task_id']=='A-01'
     assert cmd(pg,a,tid,'start',{'allocated_seconds':180},'start')==first
     aid=UUID(first['attempts'][0]['id']); done=cmd(pg,a,tid,'complete',{'cycles':5},'complete',aid)
-    assert done['status']=='completed'
+    assert done['status']=='completed' and done['task_id']=='A-01' and done['provisional_task_id'] is None
     ready=cmd(pg,a,tid,'retake',{'expected_last':1},'retake'); assert ready['attempts'][1]['started_at'] is None
     started=cmd(pg,a,tid,'start',{},'start2'); assert len(started['attempts'])==2 and started['task_id']=='A-01' and started['first_started_at']==first['first_started_at']
     aborted=cmd(pg,a,tid,'abort',{'reason':'mistake'},'abort',UUID(started['attempts'][1]['id'])); assert aborted['status']=='completed' and aborted['effective_attempt_number']==1
@@ -107,7 +122,9 @@ def test_simultaneous_start(pg,setup):
     from uuid import UUID
     t1,t2=[UUID(t['id']) for t in gen(pg,a,sid,p,'g')['tasks']]
     x,y=race(lambda:cmd(pg,a,t1,'start',{'allocated_seconds':180},'s'),lambda:cmd(pg,b,t2,'start',{'allocated_seconds':180},'s'))
-    assert {x['task_id'],y['task_id']}=={'A-01','A-02'}
+    assert sum(isinstance(v,dict) for v in (x,y))==1
+    winner=next(v for v in (x,y) if isinstance(v,dict)); assert winner['task_id'] is None and winner['provisional_task_id']=='A-01'
+    loser=next(v for v in (x,y) if not isinstance(v,dict)); assert isinstance(loser,DomainError) and loser.code=='EQUIPMENT_BUSY'
 def test_same_task_race(pg,setup):
     a,b,sid,p=setup
     from uuid import UUID
@@ -133,7 +150,7 @@ def test_delete_start_race(pg,setup):
     assert sum(isinstance(v,dict) for v in (x,y))==1
     with pg.begin() as db:
         t=s.one(db,m.task,tid); session=s.one(db,m.allocation,p['allocation_id'])
-        assert (t['status'],session['next_task_seq']) in [('deleted',1),('in_progress',2)]
+        assert (t['status'],session['next_task_seq']) in [('deleted',1),('in_progress',1)]
 
 def test_complete_abort_race(pg,setup):
     from uuid import UUID
@@ -180,11 +197,11 @@ def test_cross_session_performer_race(pg,setup):
         second_alloc=s.create_allocation(db,a,'alloc2',second['id'],dict(prefix='A',umi_left='1',umi_right='2'))
     t1=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); t2=UUID(gen(pg,a,second['id'],p|{'allocation_id':second_alloc['id']},'g2')['tasks'][0]['id'])
     x,y=race(lambda:cmd(pg,a,t1,'start',{'allocated_seconds':120},'s1'),lambda:cmd(pg,a,t2,'start',{'allocated_seconds':120},'s2'))
-    assert sum(isinstance(v,dict) for v in (x,y))==1
+    assert sum(isinstance(v,dict) for v in (x,y)) in (1,2)
     with pg.begin() as db:
         assert db.scalar(select(func.count()).select_from(m.attempt).where(m.attempt.c.performer_id==a['id'],m.attempt.c.state=='in_progress'))==1
         counters=[s.one(db,m.allocation,i)['next_task_seq'] for i in (p['allocation_id'],second_alloc['id'])]
-        assert sorted(counters)==[1,2]
+        assert sorted(counters)==[1,1]
 
 def test_replay_rechecks_assignment(pg,setup):
     from sqlalchemy import delete
@@ -219,8 +236,10 @@ def test_runtime_privilege_allowlist(pg,setup):
         generated=s.command(db,actor,'grant-g',['generate',sid],p,lambda:s.generate_batch(db,actor,'grant-g',sid,p))
         from uuid import UUID
         tid=UUID(generated['tasks'][0]['id'])
-        started=s.command(db,actor,'grant-s',['start',tid,None],{'allocated_seconds':120,'allocation_id':p['allocation_id']},lambda:s.task_command(db,actor,'grant-s',tid,'start',{'allocated_seconds':120,'allocation_id':p['allocation_id']}))
-        assert started['task_id']=='A-01'
+        chosen=s.command(db,actor,'grant-p',['pick',tid],{},lambda:s.pick_task(db,actor,'grant-p',tid))
+        start_data={'allocated_seconds':120,'allocation_id':p['allocation_id'],'selection_id':UUID(chosen['selection_id'])}
+        started=s.command(db,actor,'grant-s',['start',tid,None],start_data,lambda:s.task_command(db,actor,'grant-s',tid,'start',start_data))
+        assert started['task_id'] is None and started['provisional_task_id']=='A-01'
         aid=UUID(started['attempts'][0]['id'])
         done=s.command(db,actor,'grant-c',['complete',tid,aid],{},lambda:s.task_command(db,actor,'grant-c',tid,'complete',{},aid))
         assert done['status']=='completed'
@@ -255,8 +274,12 @@ def test_authenticated_api_lifecycle(pg,setup,signed_tokens,monkeypatch):
     with pg.begin() as db: assert db.scalar(select(func.count()).select_from(m.task).where(m.task.c.session_id==sid))==0
     generated=client.post(f'{base}/sessions/{sid}/generation-batches',json=body,headers=headers(operator,'g')); assert generated.status_code==200,generated.text
     tid=generated.json()['tasks'][0]['id']
-    assert client.post(f'{base}/tasks/{tid}/start',json={'allocated_seconds':120,'allocation_id':str(p['allocation_id'])},headers=headers(outsider,'s')).status_code==403
-    started=client.post(f'{base}/tasks/{tid}/start',json={'allocated_seconds':120,'allocation_id':str(p['allocation_id'])},headers=headers(operator,'s')); assert started.status_code==200,started.text
+    assert client.post(f'{base}/tasks/{tid}/pick',headers=headers(outsider,'pick')).status_code==403
+    picked=client.post(f'{base}/tasks/{tid}/pick',headers=headers(operator,'pick')); assert picked.status_code==200,picked.text
+    assert picked.json()['task_id'] is None and picked.json()['provisional_task_id']=='A-01'
+    start_body={'allocated_seconds':120,'allocation_id':str(p['allocation_id']),'selection_id':picked.json()['selection_id']}
+    assert client.post(f'{base}/tasks/{tid}/start',json=start_body,headers=headers(outsider,'s')).status_code==403
+    started=client.post(f'{base}/tasks/{tid}/start',json=start_body,headers=headers(operator,'s')); assert started.status_code==200,started.text
     aid=started.json()['attempts'][0]['id']
     assert client.post(f'{base}/attempts/{aid}/complete',json={},headers=headers(outsider,'c')).status_code==403
     done=client.post(f'{base}/attempts/{aid}/complete',json={'cycles':2,'device':{'sd_cards':['21','E4','31']}},headers=headers(operator,'c')); assert done.status_code==200,done.text
@@ -271,7 +294,7 @@ def test_authenticated_api_lifecycle(pg,setup,signed_tokens,monkeypatch):
 
 def test_migration_preserves_existing_task(pg):
     with pg.begin() as db:
-        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0003_gripper_identity'
+        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0004_completion_identity'
         tid=db.scalar(select(m.task.c.id).join(m.batch,m.batch.c.id==m.task.c.batch_id).join(m.user,m.user.c.id==m.batch.c.requested_by).where(m.user.c.operator_code=='migration-baseline'))
         task=s.detail(db,tid)
         assert task['task_id']=='A-01' and task['status']=='completed' and task['title_body']=='Sorting Cup'
@@ -318,7 +341,7 @@ def test_pending_delete_releases_duplicate_without_consuming_id(pg,setup):
     initial=gen(pg,a,sid,p,'g'); tid=UUID(initial['tasks'][0]['id'])
     deleted=cmd(pg,a,tid,'delete',{},'d'); assert deleted['status']=='deleted' and deleted['task_id'] is None
     second=gen(pg,a,sid,p,'g2'); assert len(second['tasks'])==1 and len(second['skipped'])==1
-    started=cmd(pg,a,UUID(second['tasks'][0]['id']),'start',{'allocated_seconds':60},'s'); assert started['task_id']=='A-01'
+    started=cmd(pg,a,UUID(second['tasks'][0]['id']),'start',{'allocated_seconds':60},'s'); assert started['task_id'] is None and started['provisional_task_id']=='A-01'
 
 def test_concurrent_same_idempotency_key(pg,setup):
     a,b,sid,p=setup
@@ -351,11 +374,11 @@ def test_gripper_independent_sequences_and_operator_switch(pg,setup):
     q=p|{'allocation_id':other['id']}
     ta=UUID(gen(pg,a,sid,p,'ga')['tasks'][0]['id'])
     tb,tb2=[UUID(x['id']) for x in gen(pg,b,sid,q,'gb')['tasks']]
-    first=cmd(pg,a,ta,'start',{'allocated_seconds':120},'sa'); assert first['task_id']=='A-01'
+    first=cmd(pg,a,ta,'start',{'allocated_seconds':120},'sa'); assert first['task_id'] is None and first['provisional_task_id']=='A-01'
     cmd(pg,a,ta,'complete',{},'ca',UUID(first['attempts'][0]['id']))
-    second=cmd(pg,b,tb,'start',{'allocated_seconds':120},'sb'); assert second['task_id']=='B-01'
+    second=cmd(pg,b,tb,'start',{'allocated_seconds':120},'sb'); assert second['task_id'] is None and second['provisional_task_id']=='B-01'
     cmd(pg,b,tb,'complete',{},'cb',UUID(second['attempts'][0]['id']))
-    third=cmd(pg,a,tb2,'start',{'allocated_seconds':120},'sb2'); assert third['task_id']=='B-02'
+    third=cmd(pg,a,tb2,'start',{'allocated_seconds':120},'sb2'); assert third['task_id'] is None and third['provisional_task_id']=='B-02'
     assert third['attempts'][0]['performer_id']==str(a['id'])
     done=cmd(pg,a,tb2,'complete',{'captured_minutes':3},'cb2',UUID(third['attempts'][0]['id']))
     assert done['attempts'][0]['device']['umi_left']=='3'
@@ -386,7 +409,7 @@ def test_cross_allocation_concurrent_start(pg,setup):
         other=s.create_allocation(db,a,'alloc-b',sid,dict(prefix='B',umi_left='3',umi_right='4'))
     ta=UUID(gen(pg,a,sid,p,'ga')['tasks'][0]['id']); tb=UUID(gen(pg,b,sid,p|{'allocation_id':other['id']},'gb')['tasks'][0]['id'])
     x,y=race(lambda:cmd(pg,a,ta,'start',{'allocated_seconds':120},'s'),lambda:cmd(pg,b,tb,'start',{'allocated_seconds':120},'s'))
-    assert {x['task_id'],y['task_id']}=={'A-01','B-01'}
+    assert {x['provisional_task_id'],y['provisional_task_id']}=={'A-01','B-01'} and x['task_id'] is None and y['task_id'] is None
 
 
 def test_wrong_equipment_completion_rolls_back(pg,setup):
@@ -395,7 +418,11 @@ def test_wrong_equipment_completion_rolls_back(pg,setup):
     tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); started=cmd(pg,a,tid,'start',{'allocated_seconds':120},'s')
     aid=UUID(started['attempts'][0]['id'])
     with pytest.raises(DomainError): cmd(pg,a,tid,'complete',{'device':{'umi_left':'wrong'}},'bad',aid)
-    with pg.begin() as db: assert s.one(db,m.attempt,aid)['state']=='in_progress'
+    with pg.begin() as db:
+        assert s.one(db,m.attempt,aid)['state']=='in_progress'
+        assert s.one(db,m.task,tid)['task_seq'] is None
+        assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==1
+        assert s.selection_for_actor(db,a['id'])['task_id']==tid
 
 
 def test_gripper_allocation_provisioning(pg,setup):
@@ -432,7 +459,7 @@ def test_cross_gripper_retake_creates_new_pending_task(pg,setup):
         assert s.one(db,m.task,tid)['status']=='completed'
         assert s.one(db,m.allocation,target['id'])['next_task_seq']==1
     started=cmd(pg,b,UUID(copied['id']),'start',{'allocated_seconds':120},'sb')
-    assert started['task_id']=='B-01' and started['attempts'][0]['attempt_number']==1
+    assert started['task_id'] is None and started['provisional_task_id']=='B-01' and started['attempts'][0]['attempt_number']==1
     with pytest.raises(DomainError) as err: cmd(pg,b,tid,'retake',request,'repeat2')
     assert err.value.code=='DUPLICATE_GENERATION'
 
@@ -451,8 +478,240 @@ def test_database_rejects_wrong_allocation_prefix(pg,setup):
     from sqlalchemy import update
     a,b,sid,p=setup
     tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id'])
-    cmd(pg,a,tid,'start',{'allocated_seconds':120},'s')
+    started=cmd(pg,a,tid,'start',{'allocated_seconds':120},'s')
+    cmd(pg,a,tid,'complete',{},'c',UUID(started['attempts'][0]['id']))
     with pg.begin() as db:
         with pytest.raises(IntegrityError) as err:
             with db.begin_nested(): db.execute(update(m.task).where(m.task.c.id==tid).values(task_prefix='B'))
-        assert err.value.orig.diag.constraint_name=='fk_task_allocation_prefix'
+        assert err.value.orig.diag.constraint_name=='ck_task_completion_identity'
+
+
+def test_pick_jumbled_order_and_complete_assigns_only_then(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    created=gen(pg,a,sid,p|{'materials':['Napkin','Towel','Cloth']},'g')['tasks']
+    assert all(t['task_seq'] is None and t['task_prefix'] is None for t in created)
+    t1,t2,t3=[UUID(t['id']) for t in created]
+    picked=pick(pg,a,t3,'pick3')
+    assert picked['task_id'] is None and picked['provisional_task_id']=='A-01'
+    assert picked['attempts']==[] and picked['first_started_at'] is None
+    assert pick(pg,a,t3,'pick3')==picked
+    with pg.begin() as db:
+        assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==1
+        # No preview token/provisional title exposed to another user.
+        assert s.detail(db,t3,b)['selection_id'] is None
+        assert s.detail(db,t3,b)['provisional_task_id'] is None
+    started=cmd(pg,a,t3,'start',{'allocated_seconds':60,'selection_id':UUID(picked['selection_id'])},'s3')
+    assert started['task_id'] is None and started['provisional_task_id']=='A-01'
+    with pg.begin() as db:
+        assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==1
+        assert s.one(db,m.task,t3)['task_seq'] is None
+    done=cmd(pg,a,t3,'complete',{'cycles':2},'c3',UUID(started['attempts'][0]['id']))
+    assert done['task_id']=='A-01' and done['selection_id'] is None
+    assert done['attempts'][0]['performer_id']==str(a['id'])
+    next_pick=pick(pg,a,t1,'pick1')
+    assert next_pick['provisional_task_id']=='A-02'
+    with pg.begin() as db:
+        assert s.one(db,m.task,t2)['task_seq'] is None
+        assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==2
+
+
+def test_switch_before_start_releases_number_without_attempt(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    t1,t2=[UUID(t['id']) for t in gen(pg,a,sid,p,'g')['tasks']]
+    first=pick(pg,a,t1,'p1'); second=pick(pg,a,t2,'p2')
+    assert first['provisional_task_id']==second['provisional_task_id']=='A-01'
+    assert first['selection_id']!=second['selection_id']
+    assert second['notice']['code']=='PREVIOUS_SELECTION_RELEASED'
+    with pg.begin() as db:
+        old=s.detail(db,t1,a)
+        assert old['status']=='pending' and old['attempts']==[] and old['available_to_pick']
+    with pytest.raises(DomainError) as err:
+        cmd(pg,a,t1,'start',{'selection_id':UUID(first['selection_id']),'allocated_seconds':60},'stale-start')
+    assert err.value.code=='STALE_SELECTION'
+    with pytest.raises(DomainError) as err: pick(pg,a,t1,'p1')
+    assert err.value.code=='STALE_SELECTION'
+
+
+def test_switch_running_aborts_returns_and_reuses_provisional_id(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    t1,t2=[UUID(t['id']) for t in gen(pg,a,sid,p,'g')['tasks']]
+    first=pick(pg,a,t1,'p1'); started=cmd(pg,a,t1,'start',{'selection_id':UUID(first['selection_id']),'allocated_seconds':60},'s1')
+    old_aid=UUID(started['attempts'][0]['id'])
+    second=pick(pg,a,t2,'p2')
+    assert second['notice']['code']=='PREVIOUS_TASK_ABORTED'
+    assert second['notice']['returned_to_available'] is True
+    assert 'returned to the available tasks list' in second['notice']['message']
+    assert second['notice']['task_uuid']==str(t1)
+    assert second['provisional_task_id']=='A-01'
+    assert pick(pg,a,t2,'p2')==second  # lost response replays the notification while still selected
+    with pg.begin() as db:
+        old=s.detail(db,t1,a)
+        assert old['status']=='incomplete' and old['task_id'] is None and old['available_to_pick']
+        assert old['attempts'][0]['state']=='aborted' and old['attempts'][0]['ended_at'] is not None
+        assert old['effective_attempt_number'] is None
+        assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==1
+    with pytest.raises(DomainError): cmd(pg,a,t1,'complete',{},'stale-complete',old_aid)
+    next_start=cmd(pg,a,t2,'start',{'selection_id':UUID(second['selection_id']),'allocated_seconds':60},'s2')
+    done=cmd(pg,a,t2,'complete',{'captured_minutes':4},'c2',UUID(next_start['attempts'][0]['id']))
+    assert done['task_id']=='A-01'
+    retry=pick(pg,a,t1,'pick-retry'); assert retry['provisional_task_id']=='A-02'
+    retry_start=cmd(pg,a,t1,'start',{'selection_id':UUID(retry['selection_id']),'allocated_seconds':60},'s-retry')
+    assert len(retry_start['attempts'])==2 and retry_start['task_id'] is None
+    retry_done=cmd(pg,a,t1,'complete',{'captured_minutes':3},'c-retry',UUID(retry_start['attempts'][1]['id']))
+    assert retry_done['task_id']=='A-02' and retry_done['effective_attempt_number']==2
+
+
+def test_explicit_leave_running_then_repick(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id'])
+    first=pick(pg,a,tid,'p1'); token=UUID(first['selection_id'])
+    cmd(pg,a,tid,'start',{'selection_id':token,'allocated_seconds':60},'s')
+    with pytest.raises(DomainError): leave(pg,b,tid,token,'other-leave')
+    result=leave(pg,a,tid,token,'leave')
+    assert result['notice']['code']=='TASK_ABORTED' and result['notice']['returned_to_available']
+    assert result['task_id'] is None and result['selection_id'] is None
+    assert leave(pg,a,tid,token,'leave')==result
+    new=pick(pg,b,tid,'p2'); assert new['provisional_task_id']=='A-01'
+    with pytest.raises(DomainError): leave(pg,a,tid,token,'stale-leave')
+
+
+def test_pick_busy_equipment_does_not_abort_previous(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        other=s.create_allocation(db,a,'alloc-b',sid,dict(prefix='B',umi_left='3',umi_right='4'))
+    ta=UUID(gen(pg,a,sid,p,'ga')['tasks'][0]['id'])
+    tb=UUID(gen(pg,b,sid,p|{'allocation_id':other['id']},'gb')['tasks'][0]['id'])
+    pa=pick(pg,a,ta,'pa'); cmd(pg,a,ta,'start',{'selection_id':UUID(pa['selection_id']),'allocated_seconds':60},'sa')
+    pb=pick(pg,b,tb,'pb')
+    assert pb['provisional_task_id']=='B-01'
+    with pytest.raises(DomainError) as err: pick(pg,a,tb,'busy')
+    assert err.value.code=='EQUIPMENT_BUSY'
+    with pg.begin() as db:
+        assert s.detail(db,ta,a)['status']=='in_progress'
+        assert s.selection_for_actor(db,a['id'])['task_id']==ta
+
+
+def test_complete_vs_pick_race_never_duplicate_or_skip_id(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    t1,t2=[UUID(t['id']) for t in gen(pg,a,sid,p,'g')['tasks']]
+    first=pick(pg,a,t1,'p1'); started=cmd(pg,a,t1,'start',{'selection_id':UUID(first['selection_id']),'allocated_seconds':60},'s1')
+    aid=UUID(started['attempts'][0]['id'])
+    done,chosen=race(lambda:cmd(pg,a,t1,'complete',{},'c1',aid),lambda:pick(pg,a,t2,'p2'))
+    assert isinstance(chosen,dict)
+    if isinstance(done,dict):
+        assert done['task_id']=='A-01' and chosen['provisional_task_id']=='A-02'
+        assert chosen['notice'] is None
+    else:
+        assert chosen['provisional_task_id']=='A-01' and chosen['notice']['code']=='PREVIOUS_TASK_ABORTED'
+    with pg.begin() as db:
+        assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==(2 if isinstance(done,dict) else 1)
+    start2=cmd(pg,a,t2,'start',{'selection_id':UUID(chosen['selection_id']),'allocated_seconds':60},'s2')
+    done2=cmd(pg,a,t2,'complete',{},'c2',UUID(start2['attempts'][0]['id']))
+    assert done2['task_id']==chosen['provisional_task_id']
+
+
+def test_equipment_entry_assigned_operator_and_recording_defaults(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        operator=s.add(db,m.user,auth_user_id=uuid4(),operator_code=uuid4().hex,display_name='Operator',role='operator')
+        db.execute(insert(m.assignment).values(session_id=sid,user_id=operator['id'],assigned_by=a['id']))
+        data=dict(prefix='B',umi_left='31',umi_right='32',trinet='113',sd_cards=['21','E4','31'])
+        allocation=s.command(db,operator,'op-equipment',['allocate',sid],data,lambda:s.create_allocation(db,operator,'op-equipment',sid,data))
+    tid=UUID(gen(pg,operator,sid,p|{'allocation_id':UUID(allocation['id'])},'g')['tasks'][0]['id'])
+    started=cmd(pg,operator,tid,'start',{'allocated_seconds':60},'s')
+    done=cmd(pg,a,tid,'complete',{'cycles':3,'device':{'trinet':'114'}},'supervisor-complete',UUID(started['attempts'][0]['id']))
+    assert done['task_id']=='B-01'
+    assert done['attempts'][0]['performer_id']==str(operator['id'])
+    device=done['attempts'][0]['device']
+    assert device['umi_left']=='31' and device['umi_right']=='32' and device['trinet']=='114' and device['sd_cards']==['21','E4','31']
+
+
+def test_switch_from_running_retake_preserves_original_id(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    t1,t2=[UUID(t['id']) for t in gen(pg,a,sid,p,'g')['tasks']]
+    first=cmd(pg,a,t1,'start',{'allocated_seconds':60},'s1')
+    cmd(pg,a,t1,'complete',{},'c1',UUID(first['attempts'][0]['id']))
+    cmd(pg,a,t1,'retake',{'expected_last':1},'r')
+    retake=pick(pg,a,t1,'pr'); assert retake['task_id']=='A-01' and retake['provisional_task_id'] is None
+    cmd(pg,a,t1,'start',{'selection_id':UUID(retake['selection_id'])},'rs')
+    new=pick(pg,a,t2,'p2')
+    assert new['notice']['code']=='PREVIOUS_TASK_ABORTED' and not new['notice']['returned_to_available']
+    assert new['provisional_task_id']=='A-02'
+    with pg.begin() as db:
+        old=s.detail(db,t1,a)
+        assert old['status']=='completed' and old['task_id']=='A-01' and old['effective_attempt_number']==1
+        assert old['attempts'][1]['state']=='aborted'
+
+
+def test_database_rejects_permanent_id_before_completion(pg,setup):
+    from uuid import UUID
+    from sqlalchemy import update
+    a,b,sid,p=setup
+    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id'])
+    started=cmd(pg,a,tid,'start',{'allocated_seconds':60},'s')
+    with pg.begin() as db:
+        with pytest.raises(IntegrityError) as err:
+            with db.begin_nested(): db.execute(update(m.task).where(m.task.c.id==tid).values(task_prefix='A',task_seq=1))
+        assert err.value.orig.diag.constraint_name=='ck_task_completion_identity'
+        assert s.one(db,m.task,tid)['task_seq'] is None
+    done=cmd(pg,a,tid,'complete',{},'c',UUID(started['attempts'][0]['id']))
+    assert done['task_id']=='A-01'
+
+
+def test_pair_batches_only_current_input_even_after_completion(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        op=s.add(db,m.operation,code=uuid4().hex,name='Sorting',pattern='group',group_size=2,title_template='{operation} {materials}')
+    p=p|{'operation_id':op['id']}
+    first=gen(pg,a,sid,p|{'materials':['A','B','C']},'g1')
+    assert len(first['tasks'])==3
+    for i,row in enumerate(first['tasks']):
+        tid=UUID(row['id']); st=cmd(pg,a,tid,'start',{'allocated_seconds':60},f's{i}')
+        cmd(pg,a,tid,'complete',{},f'c{i}',UUID(st['attempts'][0]['id']))
+    second=gen(pg,a,sid,p|{'materials':['D','E']},'g2')
+    assert len(second['tasks'])==1 and second['skipped']==[]
+    third=gen(pg,a,sid,p|{'materials':['A','B','C','D','E']},'g3')
+    assert len(third['tasks'])==6 and len(third['skipped'])==4
+    with pg.begin() as db:
+        assert db.scalar(select(func.count()).select_from(m.task).where(m.task.c.session_id==sid))==10
+        assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==4
+
+
+def test_water_kettle_single_role_based_task(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        op=s.add(db,m.operation,code=uuid4().hex,name='Pouring',pattern='roles',title_template='POURING {content} INTO THE {destination}')
+        db.execute(insert(m.role).values(operation_id=op['id'],role_key='content',position=1))
+        db.execute(insert(m.role).values(operation_id=op['id'],role_key='destination',position=2))
+    p=p|{'operation_id':op['id'],'materials':[],'role_materials':{'content':['Water'],'destination':['Kettle']}}
+    result=gen(pg,a,sid,p,'water'); assert len(result['tasks'])==1
+    tid=UUID(result['tasks'][0]['id'])
+    assert result['tasks'][0]['title_body']=='POURING WATER INTO THE KETTLE'
+    assert result['tasks'][0]['task_seq'] is None
+    with pg.begin() as db:
+        assert [(x['role_key'],x['name_display']) for x in s.detail(db,tid)['materials']]==[('content','Water'),('destination','Kettle')]
+    assert len(gen(pg,a,sid,p,'duplicate-water')['skipped'])==1
+
+
+def test_session_close_releases_unstarted_selection(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id'])
+    chosen=pick(pg,a,tid,'p')
+    with pg.begin() as db:
+        s.command(db,b,'close',['close',sid],{},lambda:s.session_transition(db,b,'close',sid,'close'))
+    with pg.begin() as db:
+        assert s.selection_for_actor(db,a['id']) is None
+        assert s.one(db,m.task,tid)['status']=='pending'
+        assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==1
+    with pytest.raises(DomainError): cmd(pg,a,tid,'start',{'selection_id':UUID(chosen['selection_id']),'allocated_seconds':60},'stale')
