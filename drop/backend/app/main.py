@@ -1,0 +1,125 @@
+"""FastAPI boundary. No public sign-up or browser database writes."""
+import os
+from functools import lru_cache
+from uuid import UUID
+from datetime import date
+from typing import Annotated
+import jwt
+from fastapi import FastAPI, Depends, Header, HTTPException, Query
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy import create_engine, select
+from sqlalchemy.exc import IntegrityError
+from . import models as m, services as s
+from .domain.errors import DomainError
+
+app=FastAPI(title='DROP',version='0.2.0')
+origins=[x.strip() for x in os.getenv('DROP_CORS_ORIGINS','').split(',') if x.strip()]
+if '*' in origins: raise RuntimeError('Wildcard CORS is not allowed')
+if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','DELETE'],allow_headers=['Authorization','Content-Type','Idempotency-Key'])
+@lru_cache
+def engine(): return create_engine(os.environ['DATABASE_URL'],pool_pre_ping=True)
+bearer=HTTPBearer(auto_error=False)
+@lru_cache
+def jwks(issuer): return jwt.PyJWKClient(issuer+'/.well-known/jwks.json',timeout=5)
+def token_subject(credentials):
+    if not credentials: raise HTTPException(401,'Bearer token required')
+    issuer=os.getenv('SUPABASE_URL','').rstrip('/')+'/auth/v1'
+    if not issuer.startswith('https://'): raise HTTPException(503,'Authentication not configured')
+    try:
+        token=credentials.credentials
+        key=jwks(issuer).get_signing_key_from_jwt(token)
+        claims=jwt.decode(token,key.key,algorithms=['RS256','ES256'],audience='authenticated',issuer=issuer,options={'require':['exp','sub','iss','aud']})
+        return UUID(claims['sub'])
+    except (jwt.PyJWTError,ValueError,TypeError): raise HTTPException(401,'Invalid or expired token')
+def authenticated_subject(credentials:Annotated[HTTPAuthorizationCredentials|None,Depends(bearer)]):
+    return token_subject(credentials)
+def database(sub:Annotated[UUID,Depends(authenticated_subject)]):
+    with engine().begin() as conn: yield conn
+DB=Annotated[object,Depends(database,scope="function")]
+def identity(sub:Annotated[UUID,Depends(authenticated_subject)], db:DB):
+    actor=db.execute(select(m.user).where(m.user.c.auth_user_id==sub)).mappings().one_or_none()
+    if not actor or not actor['is_active']: raise HTTPException(403,'Inactive or unknown DROP user')
+    return dict(actor)
+Actor=Annotated[dict,Depends(identity)]
+Key=Annotated[str,Header(alias='Idempotency-Key',min_length=1,max_length=128)]
+class Input(BaseModel): model_config=ConfigDict(extra='forbid',allow_inf_nan=False)
+Name=Annotated[str,StringConstraints(min_length=1,max_length=200)]
+class Generate(Input):
+    environment_id:UUID
+    workstation_id:UUID|None=None
+    operation_id:UUID
+    materials:list[Name]=Field(default_factory=list,max_length=30)
+    role_materials:dict[Name,Annotated[list[Name],Field(max_length=30)]]=Field(default_factory=dict,max_length=30)
+class SessionInput(Input):
+    session_date:date
+    site_id:UUID
+    shift_id:UUID
+    prefix:str=Field(default='A',pattern=r'^[A-Z]{1,8}$')
+class Start(Input): allocated_seconds:int|None=Field(default=None,gt=0,le=86400)
+class Retake(Start): expected_last:int=Field(ge=1)
+class Reason(Input): reason:str=Field(min_length=1,max_length=2000)
+class Device(Input):
+    umi_left:Name|None=None
+    umi_right:Name|None=None
+    sd_cards:list[Name]|None=Field(default=None,max_length=30)
+    trinet:Name|None=None
+class Complete(Input):
+    cycles:int|None=Field(default=None,ge=0,le=2147483647)
+    captured_minutes:float|None=Field(default=None,ge=0,le=1000000)
+    device:Device|None=None
+@app.exception_handler(DomainError)
+def domain_error(req,exc):
+    status={'NOT_FOUND':404,'UNAUTHORIZED_ACTION':403,'INVALID_REQUEST':422,'INVALID_GENERATION_REQUEST':422}.get(exc.code,409)
+    return JSONResponse(status_code=status,content={'code':exc.code,'message':exc.message})
+@app.exception_handler(IntegrityError)
+def integrity_error(req,exc):
+    name=getattr(getattr(exc.orig,'diag',None),'constraint_name',None)
+    code={'uq_attempt_running_performer':'OPERATOR_ALREADY_RUNNING','uq_task_duplicate':'DUPLICATE_GENERATION','uq_attempt_open_task':'INVALID_STATE_TRANSITION'}.get(name,'DATA_CONFLICT')
+    return JSONResponse(status_code=409,content={'code':code,'message':'Database integrity conflict'})
+@app.get('/health')
+def health(): return {'status':'ok'}
+@app.get('/api/v1/me')
+def me(db:DB,actor:Actor):
+    return {'user':actor,'running_attempt':next(iter(s.rows(db,select(m.attempt).where(m.attempt.c.performer_id==actor['id'],m.attempt.c.state=='in_progress'))),None),'server_time':s.now(db)}
+@app.get('/api/v1/catalogue')
+def catalogue(db:DB,actor:Actor):
+    return {t.name:s.rows(db,select(t).where(t.c.active)) for t in [m.site,m.shift,m.environment,m.workstation,m.operation]} | {'operation_roles':s.rows(db,select(m.role))}
+@app.get('/api/v1/sessions')
+def sessions(db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0)):
+    q=select(m.work_session)
+    if actor['role']=='operator': q=q.where(m.work_session.c.id.in_(select(m.assignment.c.session_id).where(m.assignment.c.user_id==actor['id'])))
+    return s.rows(db,q.order_by(m.work_session.c.session_date.desc(),m.work_session.c.id).limit(limit).offset(offset))
+@app.post('/api/v1/sessions')
+def open_session(p:SessionInput,db:DB,actor:Actor,key:Key):
+    data=p.model_dump(); return s.command(db,actor,key,'open_session',data,lambda:s.session_open(db,actor,key,data))
+@app.post('/api/v1/sessions/{sid}/close')
+def close_session(sid:UUID,db:DB,actor:Actor,key:Key): return s.command(db,actor,key,['close',sid],{},lambda:s.session_transition(db,actor,key,sid,'close'))
+@app.post('/api/v1/sessions/{sid}/reopen')
+def reopen_session(sid:UUID,p:Reason,db:DB,actor:Actor,key:Key): return s.command(db,actor,key,['reopen',sid],p.model_dump(),lambda:s.session_transition(db,actor,key,sid,'reopen',p.reason))
+@app.post('/api/v1/sessions/{sid}/generation-previews')
+def preview(sid:UUID,p:Generate,db:DB,actor:Actor): return s.generation_plan(db,actor,sid,p.model_dump())
+@app.post('/api/v1/sessions/{sid}/generation-batches')
+def generate(sid:UUID,p:Generate,db:DB,actor:Actor,key:Key):
+    data=p.model_dump(); return s.command(db,actor,key,['generate',sid],data,lambda:s.generate_batch(db,actor,key,sid,data))
+@app.get('/api/v1/sessions/{sid}/tasks')
+def tasks(sid:UUID,db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0)):
+    s.read_session(db,actor,sid); return s.rows(db,select(m.task).where(m.task.c.session_id==sid).order_by(m.task.c.task_seq.asc().nulls_last(),m.task.c.id).limit(limit).offset(offset))
+@app.get('/api/v1/tasks/{tid}')
+def task(tid:UUID,db:DB,actor:Actor):
+    t=s.one(db,m.task,tid); s.read_session(db,actor,t['session_id']); return s.detail(db,tid)
+def run(db,actor,key,tid,action,data,aid=None): return s.command(db,actor,key,[action,tid,aid],data,lambda:s.task_command(db,actor,key,tid,action,data,aid))
+@app.post('/api/v1/tasks/{tid}/start')
+def start(tid:UUID,p:Start,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'start',p.model_dump())
+@app.post('/api/v1/tasks/{tid}/retake')
+def retake(tid:UUID,p:Retake,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'retake',p.model_dump())
+@app.post('/api/v1/attempts/{aid}/complete')
+def complete(aid:UUID,p:Complete,db:DB,actor:Actor,key:Key): return run(db,actor,key,s.one(db,m.attempt,aid)['task_id'],'complete',p.model_dump(),aid)
+@app.post('/api/v1/attempts/{aid}/abort')
+def abort(aid:UUID,p:Reason,db:DB,actor:Actor,key:Key): return run(db,actor,key,s.one(db,m.attempt,aid)['task_id'],'abort',p.model_dump(),aid)
+@app.delete('/api/v1/tasks/{tid}')
+def delete(tid:UUID,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'delete',{})
+@app.post('/api/v1/tasks/{tid}/void')
+def void(tid:UUID,p:Reason,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'void',p.model_dump())

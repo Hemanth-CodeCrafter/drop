@@ -1,0 +1,20 @@
+"""Stable domain error codes (mapped to HTTP responses by the API layer)."""
+
+
+class DomainError(Exception):
+    def __init__(self, code: str, message: str = ""):
+        super().__init__(f"{code}: {message}" if message else code)
+        self.code = code
+        self.message = message
+
+
+INVALID_STATE_TRANSITION = "INVALID_STATE_TRANSITION"
+TASK_ALREADY_STARTED = "TASK_ALREADY_STARTED"
+TASK_NOT_STARTABLE = "TASK_NOT_STARTABLE"
+SESSION_CLOSED = "SESSION_CLOSED"
+INVALID_GENERATION_REQUEST = "INVALID_GENERATION_REQUEST"
+DUPLICATE_GENERATION = "DUPLICATE_GENERATION"
+STALE_ATTEMPT = "STALE_ATTEMPT"
+IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"
+UNAUTHORIZED_ACTION = "UNAUTHORIZED_ACTION"
+OPERATOR_ALREADY_RUNNING = "OPERATOR_ALREADY_RUNNING"
