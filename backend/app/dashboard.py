@@ -57,6 +57,37 @@ def manage(db,actor,key,kind,p):
     s.audit(db,actor,key,'create_'+kind,table,result['id'],None,result)
     return result
 
+def resolve_workspace(db,actor,key,sid,p):
+    """Session-scoped get-or-create. Administrative catalogue endpoints stay restricted."""
+    session=s.one(db,m.work_session,sid,True)
+    s.permit(db,actor,'generate',sid)
+    if session['status']!='open': s.fail('SESSION_CLOSED','Session is closed')
+    site=s.one(db,m.site,session['site_id'])
+    if not site['active']: s.fail('INVALID_REQUEST','Inactive site')
+    env_name=clean(p['environment_name']); station_name=clean(p['workstation_name']) if p.get('workstation_name') else None
+    db.execute(select(func.pg_advisory_xact_lock(3190305)))
+    def find_unique(candidates,name):
+        matches=[x for x in candidates if normalize_name(x['name'])==normalize_name(name)]
+        if len(matches)>1: s.fail('DATA_CONFLICT','Ambiguous existing catalogue name; ask a supervisor')
+        if matches and not matches[0]['active']: s.fail('INVALID_REQUEST','Catalogue entry is inactive')
+        return matches[0] if matches else None
+    # Reuse visible definitions; shared legacy definitions remain valid to
+    # avoid changing existing task identity. Do not silently reactivate entries.
+    envs=s.rows(db,select(m.environment).where(visible_at(m.environment,m.site_environment,site['id'])))
+    env=find_unique(envs,env_name)
+    if not env:
+        env=s.add(db,m.environment,name=env_name,normalized_name=f"{site['id']}:{normalize_name(env_name)}")
+        db.execute(insert(m.site_environment).values(environment_id=env['id'],site_id=site['id']))
+        s.audit(db,actor,key,'create_environment',m.environment,env['id'],None,env)
+    station=None
+    if station_name:
+        station=find_unique(s.rows(db,select(m.workstation).where(m.workstation.c.environment_id==env['id'])),station_name)
+        if not station:
+            station=s.add(db,m.workstation,name=station_name,environment_id=env['id'])
+            s.audit(db,actor,key,'create_workstation',m.workstation,station['id'],None,station)
+    return {'environment':env,'workstation':station}
+
+
 def task_query(db,actor,sid,allocation_id=None,status=None,search=None,environment_id=None,workstation_id=None):
     s.read_session(db,actor,sid)
     q=select(m.task).where(m.task.c.session_id==sid)

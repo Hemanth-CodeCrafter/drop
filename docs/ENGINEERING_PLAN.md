@@ -1,3 +1,5 @@
+> **Phase 3E.1 plan update:** use latest merged 3E source, implement flexible workspace and equipment assignment before execution UI. CI acceptance target is 141 backend + 42 frontend tests, full TypeScript and Vite build; no production readiness claim.
+
 > **Phase 2.3 plan update:** after Phase 3B merge, revise backend for provisional Pick, completion-only Task IDs, switching/abort notification, and equipment entry by operator/supervisor. Then Phase 3D dashboard/site management, 3E generation, 3F execution/notifications, 3G history; Phase 3C auth simplification postponed until before 3H integrated acceptance. 3D and later not yet implemented. See [PHASE23_REPORT.md](PHASE23_REPORT.md).
 
 > **Phase 2.2 precedence:** the earlier session-wide prefix/counter and duplicate scope are superseded by the approved session-scoped gripper allocation identity and per-allocation sequence. See [PHASE22_REPORT.md](PHASE22_REPORT.md) for the current business decisions, schema/API changes, migration policy and unresolved items. The remainder of this document preserves earlier planning context.
@@ -38,3 +40,6 @@ Follow master prompt phases 1-12; Phase 3 onward is blocked on decisions #1, #2,
 
 ## Phase 3E revised milestone
 Combine dashboard preview/confirmation with dynamic operation names, independently selected material patterns, named roles and optional title templates. Continue using the existing server generation engine, session-level duplicate serialization and completion-based numbering. Next: Phase 3F execution UI, Phase 3G history, deferred 3C authentication, 3H end-to-end checks. See current phase reports for superseding lifecycle decisions.
+
+## Phase 3E.1 milestone
+Add session-scoped free-text workspace registration, separate equipment/prefix inputs, previous site configuration suggestions, stale-safe audited corrections and migration-level prefix protection. Preserve the original generation endpoints and all prior tests. Verify with real PostgreSQL and full frontend CI before merge. Then Phase 3F connects Pick/Start/Complete/Leave/Retake, server-authoritative timers, separate tabs and switch notifications; Phase 3G history/reporting handoff; deferred 3C authentication before 3H end-to-end pilot acceptance.

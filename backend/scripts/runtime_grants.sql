@@ -25,3 +25,7 @@ GRANT DELETE ON "drop".task_selection TO drop_runtime;
 GRANT INSERT ON "drop".site, "drop".environment, "drop".workstation, "drop".shift, "drop".site_environment, "drop".site_shift TO drop_runtime;
 -- Phase 3E: immutable operation presets created only by authorized generation commands.
 GRANT INSERT ON "drop".operation, "drop".operation_role TO drop_runtime;
+-- Phase 3E.1: audited equipment corrections, prefix/active-work guard in revision 0006.
+-- Session and allocation UUIDs remain immutable to runtime.
+REVOKE UPDATE (id, session_id) ON "drop".gripper_allocation FROM drop_runtime;
+GRANT UPDATE (prefix, umi_left, umi_right, trinet, sd_cards) ON "drop".gripper_allocation TO drop_runtime;

@@ -1,4 +1,4 @@
-import type {Me,Catalogue,WorkSession,Gripper,Task,TaskDetail,Named,SiteCatalogue,SessionFilters,TaskFilters,SessionSummary,EquipmentInput,GenerationInput,GenerationPreview,GenerationBatch} from './types';
+import type {Me,Catalogue,WorkSession,Gripper,Task,TaskDetail,Named,SiteCatalogue,SessionFilters,TaskFilters,SessionSummary,EquipmentInput,GenerationInput,GenerationPreview,GenerationBatch,EquipmentConfiguration,EquipmentEditInput,WorkspaceNames,ResolvedWorkspace} from './types';
 export class ApiError extends Error {constructor(public status:number,public code:string,message:string){super(message);this.name='ApiError'}}
 export function createApi(base:string,getToken:()=>Promise<string|null>,transport:typeof fetch=fetch){
  const root=base.replace(/\/+$/,'');
@@ -25,6 +25,9 @@ export function createApi(base:string,getToken:()=>Promise<string|null>,transpor
   createShift:(site_id:string,name:string,start_time:string,end_time:string,key:string)=>post<Named>('/shifts',key,{site_id,name,start_time,end_time}),
   openSession:(site_id:string,shift_id:string,session_date:string,key:string)=>post<WorkSession>('/sessions',key,{site_id,shift_id,session_date}),
   createEquipment:(sid:string,body:EquipmentInput,key:string)=>post<Gripper>(`/sessions/${id(sid)}/grippers`,key,body),
+  equipmentSuggestions:(sid:string,signal?:AbortSignal)=>read<EquipmentConfiguration[]>(`/sessions/${id(sid)}/equipment-suggestions`,signal),
+  editEquipment:(sid:string,gid:string,body:EquipmentEditInput,key:string)=>post<Gripper>(`/sessions/${id(sid)}/grippers/${id(gid)}/edit`,key,body),
+  resolveWorkspace:(sid:string,body:WorkspaceNames,key:string)=>post<ResolvedWorkspace>(`/sessions/${id(sid)}/workspace`,key,body),
   previewGeneration:(sid:string,body:GenerationInput,signal?:AbortSignal)=>request<GenerationPreview>(`/sessions/${id(sid)}/generation-previews`,signal,'POST',undefined,body,true),
   generateBatch:(sid:string,body:GenerationInput,key:string)=>post<GenerationBatch>(`/sessions/${id(sid)}/generation-batches`,key,body),
   pickTask:(tid:string,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/pick`,signal,'POST',key),

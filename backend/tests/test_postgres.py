@@ -229,10 +229,18 @@ def test_runtime_privilege_allowlist(pg,setup):
         for table,privilege,allowed in [('audit_event','INSERT',True),('audit_event','UPDATE',False),('audit_event','DELETE',False),('task','DELETE',False),('task','UPDATE',False),('task_attempt','UPDATE',False),('app_user','UPDATE',False),('app_user','INSERT',False),('generation_batch','UPDATE',False),('idempotency_record','UPDATE',False),('operation','INSERT',True),('operation','UPDATE',False),('operation','DELETE',False),('operation_role','INSERT',True),('operation_role','UPDATE',False),('operation_role','DELETE',False)]:
             assert db.scalar(text('SELECT has_table_privilege(:name,:priv)'),{'name':f'"drop".{table}','priv':privilege}) is allowed
         assert not db.scalar(text("SELECT has_schema_privilege('drop','CREATE')"))
-        for table,column,allowed in [('task','status',True),('task','title_body',False),('task','signature_hash',False),('task','batch_id',False),('task_attempt','state',True),('task_attempt','task_id',False),('work_session','next_task_seq',False),('gripper_allocation','next_task_seq',True),('work_session','session_date',False)]:
+        for table,column,allowed in [('task','status',True),('task','title_body',False),('task','signature_hash',False),('task','batch_id',False),('task_attempt','state',True),('task_attempt','task_id',False),('work_session','next_task_seq',False),('gripper_allocation','next_task_seq',True),('gripper_allocation','prefix',True),('gripper_allocation','umi_right',True),('gripper_allocation','session_id',False),('gripper_allocation','id',False),('attempt_device','umi_right',False),('work_session','session_date',False)]:
             assert db.scalar(text("SELECT has_column_privilege(:name,:col,'UPDATE')"),{'name':f'"drop".{table}','col':column}) is allowed
         # Run a real command sequence as the restricted role, including row locks.
         actor,_,sid,p=setup
+        from app import dashboard as d
+        old=_equipment_snapshot(s.one(db,m.allocation,p['allocation_id']))
+        edit=old|{'umi_right':'45','expected':old,'reason':'Runtime correction test'}
+        result=s.command(db,actor,'grant-edit',['edit_equipment',sid,p['allocation_id']],edit,lambda:s.edit_allocation(db,actor,'grant-edit',sid,p['allocation_id'],edit))
+        assert result['umi_right']=='45' and result['next_task_seq']==1
+        workspace={'environment_name':'Runtime workspace '+uuid4().hex,'workstation_name':'Bench'}
+        resolved=s.command(db,actor,'grant-workspace',['resolve_workspace',sid],workspace,lambda:d.resolve_workspace(db,actor,'grant-workspace',sid,workspace))
+        assert resolved['workstation']['name']=='Bench'
         generated=s.command(db,actor,'grant-g',['generate',sid],p,lambda:s.generate_batch(db,actor,'grant-g',sid,p))
         from uuid import UUID
         tid=UUID(generated['tasks'][0]['id'])
@@ -297,7 +305,7 @@ def test_authenticated_api_lifecycle(pg,setup,signed_tokens,monkeypatch):
 
 def test_migration_preserves_existing_task(pg):
     with pg.begin() as db:
-        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0005_dashboard_catalogue'
+        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0006_workspace_equipment'
         tid=db.scalar(select(m.task.c.id).join(m.batch,m.batch.c.id==m.task.c.batch_id).join(m.user,m.user.c.id==m.batch.c.requested_by).where(m.user.c.operator_code=='migration-baseline'))
         task=s.detail(db,tid)
         assert task['task_id']=='A-01' and task['status']=='completed' and task['title_body']=='Sorting Cup'
@@ -869,3 +877,223 @@ def test_dynamic_repeat_cannot_bypass_name_duplicate(pg,setup):
     assert len(gen(pg,a,sid,variant,'destination')['tasks'])==1
     with pytest.raises(DomainError,match='Matching task already exists'):
         cmd(pg,a,tid,'retake',{'expected_last':1,'allocation_id':dest['id']},'repeat')
+
+
+# Phase 3E.1: session-scoped free text, prefix correction, equipment snapshots.
+def _workspace(pg,actor,sid,key,data):
+    from app import dashboard as d
+    with pg.begin() as db:
+        return s.command(db,actor,key,['resolve_workspace',sid],data,lambda:d.resolve_workspace(db,actor,key,sid,data))
+
+
+def _equipment_snapshot(row):
+    return {k:row[k] for k in ('prefix','umi_left','umi_right','trinet','sd_cards')}
+
+
+def _edit(pg,actor,sid,gid,key,expected,**updates):
+    data=expected|updates|{'expected':expected,'reason':'Audited correction in test'}
+    with pg.begin() as db:
+        return s.command(db,actor,key,['edit_equipment',sid,gid],data,lambda:s.edit_allocation(db,actor,key,sid,gid,data))
+
+
+def test_free_text_workspace_scopes_names_and_preserves_duplicates(pg,setup):
+    from app import dashboard as d
+    from uuid import UUID
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        operator=s.add(db,m.user,auth_user_id=uuid4(),operator_code=uuid4().hex,display_name='Operator',role='operator')
+        session=s.one(db,m.work_session,sid)
+        other_site=s.add(db,m.site,name=uuid4().hex)
+        other_session=s.session_open(db,a,'other-session',dict(site_id=other_site['id'],shift_id=session['shift_id'],session_date=session['session_date']))
+    data={'environment_name':'Kitchen '+uuid4().hex,'workstation_name':'Conveyor Table'}
+    with pytest.raises(DomainError,match='Not assigned'):
+        _workspace(pg,operator,sid,'unassigned',data)
+    with pg.begin() as db:
+        db.execute(insert(m.assignment).values(session_id=sid,user_id=operator['id'],assigned_by=a['id']))
+    first=_workspace(pg,operator,sid,'workspace',data)
+    assert _workspace(pg,operator,sid,'workspace',data)==first
+    normalized={'environment_name':' '+data['environment_name'].upper()+' ','workstation_name':' conveyor   TABLE '}
+    assert _workspace(pg,b,sid,'normalized',normalized)==first
+    env_id=UUID(first['environment']['id']); station_id=UUID(first['workstation']['id'])
+    other=_workspace(pg,a,other_session['id'],'other-workspace',data)
+    assert other['environment']['id']!=str(env_id) and other['workstation']['id']!=str(station_id)
+    with pg.begin() as db:
+        site_cat=d.catalogue_for_site(db,session['site_id'])
+        assert env_id in {x['id'] for x in site_cat['environment']}
+        assert UUID(other['environment']['id']) not in {x['id'] for x in site_cat['environment']}
+        assert station_id in {x['id'] for x in site_cat['workstation']}
+    req=p|{'environment_id':env_id,'workstation_id':station_id}
+    assert len(gen(pg,operator,sid,req,'first')['tasks'])==2
+    assert len(gen(pg,operator,sid,req,'duplicate')['skipped'])==2
+    # A genuinely different workstation is still a different task context.
+    second=_workspace(pg,operator,sid,'second-station',data|{'workstation_name':'Conveyor Belt'})
+    assert second['environment']['id']==str(env_id)
+    assert len(gen(pg,operator,sid,req|{'workstation_id':UUID(second['workstation']['id'])},'different')['tasks'])==2
+    with pg.begin() as db:
+        s.session_transition(db,a,'close',sid,'close')
+    with pytest.raises(DomainError,match='Session is closed'):
+        _workspace(pg,operator,sid,'after-close',data)
+
+
+def test_free_text_workspace_concurrent_registration_across_sessions(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        session=s.one(db,m.work_session,sid)
+        other=s.session_open(db,a,'next-day',dict(site_id=session['site_id'],shift_id=session['shift_id'],session_date=date(2026,12,1)))
+    data={'environment_name':'Warehouse '+uuid4().hex,'workstation_name':'Table 1'}
+    result=race(lambda:_workspace(pg,a,sid,'first',data),lambda:_workspace(pg,b,other['id'],'second',data|{'workstation_name':' table  1 '}))
+    assert all(isinstance(x,dict) for x in result)
+    assert result[0]==result[1]
+    with pg.begin() as db:
+        eid=UUID(result[0]['environment']['id']); wid=UUID(result[0]['workstation']['id'])
+        for entity,ident in [('environment',eid),('workstation',wid)]:
+            assert db.scalar(select(func.count()).select_from(m.audit).where(m.audit.c.entity_type==entity,m.audit.c.entity_id==ident,m.audit.c.action=='create_'+entity))==1
+
+
+def test_workspace_rejects_inactive_and_ambiguous_legacy_names(pg,setup):
+    from app import dashboard as d
+    a,b,sid,p=setup
+    name='Inactive '+uuid4().hex
+    with pg.begin() as db:
+        site=s.one(db,m.work_session,sid)['site_id']
+        env=d.manage(db,a,'new','environment',{'site_id':site,'name':name})
+        s.change(db,m.environment,env['id'],active=False)
+    with pytest.raises(DomainError,match='inactive'):
+        _workspace(pg,a,sid,'inactive',{'environment_name':name})
+    with pg.begin() as db:
+        e=s.one(db,m.environment,p['environment_id'])
+        s.add(db,m.workstation,environment_id=e['id'],name='Table')
+        s.add(db,m.workstation,environment_id=e['id'],name='TABLE')
+    with pytest.raises(DomainError,match='Ambiguous'):
+        _workspace(pg,a,sid,'ambiguous',{'environment_name':e['name'],'workstation_name':'table'})
+
+
+def test_prefix_correction_preserves_pending_identity_and_locks_after_start(pg,setup):
+    from uuid import UUID
+    from sqlalchemy import update
+    a,b,sid,p=setup; gid=p['allocation_id']
+    tid=UUID(gen(pg,a,sid,p,'generate')['tasks'][0]['id'])
+    with pg.begin() as db: old=_equipment_snapshot(s.one(db,m.allocation,gid))
+    corrected=_edit(pg,a,sid,gid,'prefix-correction',old,prefix='B')
+    assert corrected['id']==str(gid) and corrected['next_task_seq']==1
+    assert len(gen(pg,a,sid,p,'duplicate')['skipped'])==2
+    chosen=pick(pg,a,tid,'pick'); assert chosen['provisional_task_id']=='B-01'
+    started=cmd(pg,a,tid,'start',{'allocated_seconds':60,'selection_id':UUID(chosen['selection_id'])},'start')
+    completed=cmd(pg,a,tid,'complete',{},'complete',UUID(started['attempts'][0]['id']))
+    assert completed['task_id']=='B-01'
+    with pytest.raises(DomainError,match='fixed after execution'):
+        _edit(pg,a,sid,gid,'bad-prefix',_equipment_snapshot(corrected),prefix='C')
+    with pg.begin() as db:
+        with pytest.raises(IntegrityError) as err:
+            with db.begin_nested(): db.execute(update(m.allocation).where(m.allocation.c.id==gid).values(prefix='C'))
+        assert err.value.orig.diag.constraint_name=='ck_allocation_edit_prefix'
+        assert s.detail(db,tid)['task_id']=='B-01'
+
+
+def test_component_replacement_preserves_sequence_devices_and_duplicates(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup; gid=p['allocation_id']
+    with pg.begin() as db: old=_equipment_snapshot(s.one(db,m.allocation,gid))
+    original=_edit(pg,a,sid,gid,'initial',old,trinet='113',sd_cards=['E4'])
+    tids=[UUID(x['id']) for x in gen(pg,a,sid,p,'generate')['tasks']]
+    start=cmd(pg,a,tids[0],'start',{'allocated_seconds':60},'start-1')
+    first=cmd(pg,a,tids[0],'complete',{},'complete-1',UUID(start['attempts'][0]['id']))
+    assert first['task_id']=='A-01' and first['attempts'][0]['device']['umi_right']=='2'
+    replaced=_edit(pg,b,sid,gid,'replacement',_equipment_snapshot(original),umi_right='45',sd_cards=['E5'])
+    assert replaced['id']==str(gid) and replaced['prefix']=='A' and replaced['next_task_seq']==2
+    assert len(gen(pg,a,sid,p,'duplicate')['skipped'])==2
+    start2=cmd(pg,a,tids[1],'start',{'allocated_seconds':60},'start-2')
+    second=cmd(pg,a,tids[1],'complete',{},'complete-2',UUID(start2['attempts'][0]['id']))
+    assert second['task_id']=='A-02' and second['attempts'][0]['device']['umi_right']=='45'
+    assert second['attempts'][0]['device']['sd_cards']==['E5']
+    with pg.begin() as db:
+        detail=s.detail(db,tids[0]); assert detail['attempts'][0]['device']['umi_right']=='2' and detail['attempts'][0]['device']['sd_cards']==['E4']
+        audit=s.rows(db,select(m.audit).where(m.audit.c.entity_id==gid,m.audit.c.action=='edit_equipment',m.audit.c.idempotency_key=='replacement'))
+        assert len(audit)==1 and audit[0]['old_state']['umi_right']=='2' and audit[0]['new_state']['umi_right']=='45'
+
+
+def test_equipment_edit_busy_stale_and_aborted_device_snapshot(pg,setup):
+    from uuid import UUID
+    from sqlalchemy import update
+    a,b,sid,p=setup; gid=p['allocation_id']
+    with pg.begin() as db: old=_equipment_snapshot(s.one(db,m.allocation,gid))
+    tid=UUID(gen(pg,a,sid,p,'generate')['tasks'][0]['id'])
+    selection=pick(pg,a,tid,'first-pick')
+    with pytest.raises(DomainError,match='Finish or leave'):
+        _edit(pg,b,sid,gid,'busy',old,umi_right='45')
+    with pg.begin() as db:
+        with pytest.raises(IntegrityError) as err:
+            with db.begin_nested(): db.execute(update(m.allocation).where(m.allocation.c.id==gid).values(umi_right='45'))
+        assert err.value.orig.diag.constraint_name=='ck_allocation_edit_busy'
+    leave(pg,a,tid,UUID(selection['selection_id']),'leave')
+    current=_edit(pg,b,sid,gid,'change',old,umi_right='45')
+    with pytest.raises(DomainError,match='reload before editing'):
+        _edit(pg,a,sid,gid,'stale',old,umi_right='46')
+    start=cmd(pg,a,tid,'start',{'allocated_seconds':60},'start')
+    with pytest.raises(DomainError,match='Finish or leave'):
+        _edit(pg,b,sid,gid,'running',_equipment_snapshot(current),umi_right='46')
+    aborted=cmd(pg,a,tid,'abort',{'reason':'Recording interrupted'},'abort',UUID(start['attempts'][0]['id']))
+    assert aborted['task_id'] is None and aborted['attempts'][0]['device']['umi_right']=='45'
+    with pytest.raises(DomainError,match='fixed after execution'):
+        _edit(pg,b,sid,gid,'prefix-after-abort',_equipment_snapshot(current),prefix='D')
+    _edit(pg,b,sid,gid,'replacement',_equipment_snapshot(current),umi_right='46')
+    with pg.begin() as db:
+        assert s.detail(db,tid)['attempts'][0]['device']['umi_right']=='45'
+        assert s.one(db,m.allocation,gid)['next_task_seq']==1
+
+
+def test_physical_equipment_cannot_be_reregistered_under_new_prefix(pg,setup):
+    a,b,sid,p=setup; gid=p['allocation_id']
+    with pg.begin() as db: old=_equipment_snapshot(s.one(db,m.allocation,gid))
+    current=_edit(pg,a,sid,gid,'initial',old,trinet='T113')
+    with pg.begin() as db:
+        with pytest.raises(DomainError,match='already allocated'):
+            s.create_allocation(db,b,'dup-pair',sid,dict(prefix='B',umi_left='２',umi_right='１'))
+        with pytest.raises(DomainError,match='already allocated'):
+            s.create_allocation(db,b,'dup-trinet',sid,dict(prefix='B',umi_left='3',umi_right='4',trinet=' t113 '))
+    _edit(pg,a,sid,gid,'replace',_equipment_snapshot(current),umi_left='31',umi_right='32',trinet='T114')
+    with pg.begin() as db:
+        with pytest.raises(DomainError,match='already assigned'):
+            s.create_allocation(db,b,'old-pair',sid,dict(prefix='B',umi_left='1',umi_right='2'))
+        with pytest.raises(DomainError,match='already assigned'):
+            s.create_allocation(db,b,'old-trinet',sid,dict(prefix='B',umi_left='3',umi_right='4',trinet='T113'))
+        assert s.create_allocation(db,b,'legitimate',sid,dict(prefix='B',umi_left='3',umi_right='4',trinet='T115'))['prefix']=='B'
+
+
+def test_equipment_suggestions_and_new_commands_enforce_session_access(pg,setup,signed_tokens,monkeypatch):
+    from app import main as api
+    from tests.http_client import Client
+    from sqlalchemy import delete
+    a,b,sid,p=setup; gid=p['allocation_id']
+    monkeypatch.setattr(api,'engine',lambda:pg)
+    with pg.begin() as db:
+        user=s.add(db,m.user,auth_user_id=uuid4(),operator_code=uuid4().hex,display_name='Operator',role='operator')
+        session=s.one(db,m.work_session,sid)
+        prior=s.session_open(db,a,'prior',dict(site_id=session['site_id'],shift_id=session['shift_id'],session_date=date(2026,11,29)))
+        s.create_allocation(db,a,'prior-alloc',prior['id'],dict(prefix='Z',umi_left='31',umi_right='32',trinet='T113',sd_cards=['E4']))
+        site2=s.add(db,m.site,name=uuid4().hex)
+        other=s.session_open(db,a,'other',dict(site_id=site2['id'],shift_id=session['shift_id'],session_date=session['session_date']))
+        s.create_allocation(db,a,'other-alloc',other['id'],dict(prefix='Z',umi_left='81',umi_right='82',trinet='OTHER'))
+        old=_equipment_snapshot(s.one(db,m.allocation,gid))
+    client=Client(api.app); base=f'/api/v1/sessions/{sid}'
+    def hdr(key): return {'Authorization':'Bearer '+signed_tokens(sub=str(user['auth_user_id'])),'Idempotency-Key':key}
+    edit=old|{'prefix':'B','reason':'Correct allocation','expected':old}
+    workspace={'environment_name':'Kitchen '+uuid4().hex,'workstation_name':'Table 1'}
+    assert client.get(base+'/equipment-suggestions',headers=hdr('read')).status_code==403
+    assert client.post(base+'/workspace',json=workspace,headers=hdr('workspace')).status_code==403
+    assert client.post(base+f'/grippers/{gid}/edit',json=edit,headers=hdr('edit')).status_code==403
+    with pg.begin() as db: db.execute(insert(m.assignment).values(session_id=sid,user_id=user['id'],assigned_by=a['id']))
+    result=client.get(base+'/equipment-suggestions',headers=hdr('read')); assert result.status_code==200,result.text
+    choices=result.json()
+    assert {'umi_left':'31','umi_right':'32','trinet':'T113','sd_cards':['E4']} in choices
+    assert all('prefix' not in x and x['trinet']!='OTHER' for x in choices)
+    resolved=client.post(base+'/workspace',json=workspace,headers=hdr('workspace')); assert resolved.status_code==200,resolved.text
+    changed=client.post(base+f'/grippers/{gid}/edit',json=edit,headers=hdr('edit')); assert changed.status_code==200,changed.text
+    assert changed.json()['prefix']=='B' and changed.json()['id']==str(gid)
+    assert client.post(base+f'/grippers/{gid}/edit',json=edit,headers=hdr('edit')).json()==changed.json()
+    # Old global catalogue endpoints stay restricted.
+    assert client.post('/api/v1/environments',json={'site_id':str(session['site_id']),'name':'Forbidden global'},headers=hdr('global')).status_code==403
+    with pg.begin() as db: db.execute(delete(m.assignment).where(m.assignment.c.session_id==sid,m.assignment.c.user_id==user['id']))
+    assert client.post(base+'/workspace',json=workspace,headers=hdr('workspace')).status_code==403
+    assert client.post(base+f'/grippers/{gid}/edit',json=edit,headers=hdr('edit')).status_code==403
