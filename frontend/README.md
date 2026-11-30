@@ -13,7 +13,7 @@ npm run dev
 
 Windows: use `Copy-Item .env.example .env.local` in PowerShell. Never use service-role keys, database passwords or JWT signing secrets in VITE variables. Start backend using root README. Set `DROP_CORS_ORIGINS=http://localhost:5173`. Provision a Supabase user and matching DROP profile/session assignment using the backend's existing process. No signup or fake identity. Current login uses provisioned email/password; operator ID login is not yet implemented. If environment configuration is missing, a setup notice appears rather than a fake dashboard.
 
-Open http://localhost:5173. Read-only sessions, grippers, task list and task detail are available after authentication. Start/Complete/Retake and generation will be added in later phases. No database schema changes.
+Open http://localhost:5173. Session dashboard, equipment entry, task list, task generation with free-text operations and read-only task details are available after authentication. Start/Complete/Retake UI will be added in Phase 3F. No database schema changes.
 
 ```sh
 npm run typecheck

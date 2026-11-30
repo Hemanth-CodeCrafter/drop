@@ -9,6 +9,7 @@ from . import models as m
 from .domain import workflow as w, policy, generation as g
 from .domain.errors import DomainError
 from .domain.naming import normalize_name
+from .domain.operations import custom_spec, signature_key
 from .domain.titles import display_title, task_code
 from .domain.timeslot import time_slot
 
@@ -120,22 +121,57 @@ def selected_allocation(db,sid,ident,verified=False):
     if verified and (a['umi_left'] is None or a['umi_right'] is None): fail('INVALID_REQUEST','Legacy allocation needs verified equipment before new work')
     return a
 
+def operation_spec(db, p):
+    if bool(p.get('operation_id')) == bool(p.get('custom_operation')):
+        fail('INVALID_GENERATION_REQUEST','Select an existing operation or enter a custom operation, not both')
+    if p.get('custom_operation'):
+        return custom_spec(p['custom_operation'])
+    op=one(db,m.operation,p['operation_id'])
+    if not op['active']: fail('INVALID_GENERATION_REQUEST','Inactive operation')
+    roles=tuple(db.scalars(select(m.role.c.role_key).where(m.role.c.operation_id==op['id']).order_by(m.role.c.position)))
+    return g.OperationSpec(op['code'],op['name'],op['pattern'],op['group_size'] or 2,roles,op['title_template'])
+
+def matching_tasks(db,sid,allocation_id,environment_id,workstation_id,operation_name):
+    # Session row lock held by every generation / cross-equipment repeat writer.
+    # Include inactive presets: historical tasks still protect against duplicates.
+    q=select(m.task.c.signature,m.operation.c.name).join(m.operation,m.operation.c.id==m.task.c.operation_id).where(m.task.c.session_id==sid,m.task.c.allocation_id==allocation_id,m.task.c.environment_id==environment_id,m.task.c.workstation_id==workstation_id,m.task.c.status!='deleted')
+    return [r['signature'] for r in rows(db,q) if normalize_name(r['name'])==normalize_name(operation_name)]
+
+def save_operation(db,actor,key,p,spec):
+    if p.get('operation_id'): return p['operation_id']
+    # Serialize catalogue preset creation across sessions; no lock during preview.
+    db.execute(select(func.pg_advisory_xact_lock(3190306)))
+    # Reuse exact active presets, including seeded definitions. Other patterns/templates
+    # are immutable variants of the same normalized business operation.
+    for op in rows(db,select(m.operation).order_by(m.operation.c.id)):
+        if normalize_name(op['name'])!=normalize_name(spec.name) or op['pattern']!=spec.pattern or (op['group_size'] or 2)!=spec.group_size or op['title_template']!=spec.title_template: continue
+        roles=tuple(db.scalars(select(m.role.c.role_key).where(m.role.c.operation_id==op['id']).order_by(m.role.c.position)))
+        if roles!=spec.role_keys: continue
+        if not op['active']: fail('INVALID_GENERATION_REQUEST','Matching operation preset is inactive')
+        return op['id']
+    op=add(db,m.operation,code=spec.code,name=spec.name,pattern=spec.pattern,group_size=2 if spec.pattern==g.GROUP else None,title_template=spec.title_template)
+    for pos,role in enumerate(spec.role_keys,1): db.execute(insert(m.role).values(operation_id=op['id'],role_key=role,position=pos))
+    audit(db,actor,key,'create_operation',m.operation,op['id'],None,op|{'role_keys':list(spec.role_keys)})
+    return op['id']
+
 def generation_plan(db,actor,sid,p,lock=False):
-    s=one(db,m.work_session,sid,lock); permit(db,actor,'generate',sid)
-    if s['status']!='open': fail('SESSION_CLOSED','Session is closed')
+    session=one(db,m.work_session,sid,lock); permit(db,actor,'generate',sid)
+    if session['status']!='open': fail('SESSION_CLOSED','Session is closed')
     selected_allocation(db,sid,p['allocation_id'],verified=True)
     from .dashboard import visible_at
-    if not db.scalar(select(m.environment.c.id).where(m.environment.c.id==p['environment_id'],visible_at(m.environment,m.site_environment,s['site_id']))): fail('INVALID_GENERATION_REQUEST','Environment belongs to another site')
-    env=one(db,m.environment,p['environment_id']); op=one(db,m.operation,p['operation_id']); station=one(db,m.workstation,p['workstation_id']) if p.get('workstation_id') else None
-    if not env['active'] or not op['active'] or (station and (not station['active'] or station['environment_id']!=env['id'])): fail('INVALID_GENERATION_REQUEST','Invalid or inactive catalogue selection')
-    roles=tuple(db.scalars(select(m.role.c.role_key).where(m.role.c.operation_id==op['id']).order_by(m.role.c.position)))
-    spec=g.OperationSpec(op['code'],op['name'],op['pattern'],op['group_size'] or 2,roles,op['title_template'])
+    if not db.scalar(select(m.environment.c.id).where(m.environment.c.id==p['environment_id'],visible_at(m.environment,m.site_environment,session['site_id']))): fail('INVALID_GENERATION_REQUEST','Environment belongs to another site')
+    env=one(db,m.environment,p['environment_id']); station=one(db,m.workstation,p['workstation_id']) if p.get('workstation_id') else None
+    if not env['active'] or (station and (not station['active'] or station['environment_id']!=env['id'])): fail('INVALID_GENERATION_REQUEST','Invalid or inactive catalogue selection')
+    spec=operation_spec(db,p)
     if (spec.pattern==g.ROLES and p.get('materials')) or (spec.pattern!=g.ROLES and p.get('role_materials')): fail('INVALID_GENERATION_REQUEST','Input does not match operation pattern')
-    existing=set((str(t['environment_id']),str(t['workstation_id']) if t['workstation_id'] else None,op['code'],t['signature']) for t in rows(db,select(m.task).where(m.task.c.session_id==sid,m.task.c.allocation_id==p['allocation_id'],m.task.c.environment_id==env['id'],m.task.c.workstation_id==p.get('workstation_id'),m.task.c.operation_id==op['id'],m.task.c.status!='deleted')))
+    existing={signature_key(sig) for sig in matching_tasks(db,sid,p['allocation_id'],env['id'],p.get('workstation_id'),spec.name)}
     req=g.GenerationRequest(spec,str(env['id']),str(station['id']) if station else None,station['name'] if station else '',tuple(p.get('materials',[])),{k:tuple(v) for k,v in p.get('role_materials',{}).items()})
-    return g.generate(req,existing)
+    planned=g.generate(req)
+    return g.GenerationResult([t for t in planned.created if signature_key(t.signature) not in existing],[g.SkippedTask(t,'ALREADY_EXISTS') for t in planned.created if signature_key(t.signature) in existing],planned.collapsed_inputs)
+
 def generate_batch(db,actor,key,sid,p):
     result=generation_plan(db,actor,sid,p,True)
+    p=p|{'operation_id':save_operation(db,actor,key,p,operation_spec(db,p))}
     b=add(db,m.batch,session_id=sid,allocation_id=p['allocation_id'],environment_id=p['environment_id'],workstation_id=p.get('workstation_id'),operation_id=p['operation_id'],requested_by=actor['id'],request_key=key,created_count=len(result.created),skipped_count=len(result.skipped))
     inputs=[(None,n) for n in p.get('materials',[])]+[(r,n) for r,ns in p.get('role_materials',{}).items() for n in ns]
     for pos,(r,n) in enumerate(inputs,1): db.execute(insert(m.batch_input).values(batch_id=b['id'],position=pos,role_key=r,name_display=n,name_normalized=normalize_name(n)))
@@ -159,7 +195,7 @@ def repeat_on_gripper(db,actor,key,source,allocation,p):
     station=one(db,m.workstation,source['workstation_id']) if source['workstation_id'] else None
     if not env['active'] or not op['active'] or (station and not station['active']):
         fail('INVALID_GENERATION_REQUEST','Cannot repeat using inactive catalogue entries')
-    existing=db.scalar(select(m.task.c.id).where(m.task.c.session_id==source['session_id'],m.task.c.allocation_id==allocation['id'],m.task.c.environment_id==source['environment_id'],m.task.c.workstation_id==source['workstation_id'],m.task.c.operation_id==source['operation_id'],m.task.c.signature_hash==source['signature_hash'],m.task.c.status!='deleted'))
+    existing=signature_key(source['signature']) in {signature_key(sig) for sig in matching_tasks(db,source['session_id'],allocation['id'],source['environment_id'],source['workstation_id'],op['name'])}
     if existing: fail('DUPLICATE_GENERATION','Matching task already exists for destination gripper; open that task instead')
     materials=rows(db,select(m.material).where(m.material.c.task_id==source['id']).order_by(m.material.c.position))
     if not materials: fail('INVALID_GENERATION_REQUEST','Source task has no recorded materials')

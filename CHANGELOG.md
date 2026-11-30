@@ -81,3 +81,9 @@ See `docs/PHASE23_REPORT.md` for approved requirements, API contract, migration,
 ### PR #5 conflict reconciliation
 - Compared the supplied main and Phase 3D branch snapshots; retained Phase 2.3 functionality and all existing test functions.
 - User-reported Phase 3D CI: 113 backend and 20 frontend tests passed. Reconciliation local checks and limitations are recorded in docs/TEST_RESULTS.txt.
+
+## Phase 3E — Dashboard generation and dynamic operations (combined revised release)
+- Free-text task types, searchable saved presets, independent single/pair/role patterns, named roles and optional title templates.
+- Server-side non-mutating preview, atomic preset creation on confirmation, idempotent generation and normalized operation-name duplicate protection across presets and cross-equipment repeats.
+- Existing endpoints, migrations, runtime restrictions and regression tests retained; only operation/role INSERT grants added.
+- Added 13 backend and 13 frontend test cases. Local backend: 74 passed, 52 skipped; full CI target 126 backend + 33 frontend.

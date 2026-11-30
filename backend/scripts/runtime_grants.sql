@@ -23,3 +23,5 @@ GRANT UPDATE (next_task_seq) ON "drop".gripper_allocation TO drop_runtime;
 GRANT DELETE ON "drop".task_selection TO drop_runtime;
 -- Phase 3D catalogue commands (authorization enforced by FastAPI).
 GRANT INSERT ON "drop".site, "drop".environment, "drop".workstation, "drop".shift, "drop".site_environment, "drop".site_shift TO drop_runtime;
+-- Phase 3E: immutable operation presets created only by authorized generation commands.
+GRANT INSERT ON "drop".operation, "drop".operation_role TO drop_runtime;

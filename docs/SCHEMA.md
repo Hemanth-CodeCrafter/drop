@@ -37,3 +37,6 @@ Private schema `drop`; Supabase Data API off. UUID PKs [E]. States are `text` + 
 
 ## Transactions [A]
 Lock order session → task → attempt. First Start: `UPDATE work_session SET next_task_seq = next_task_seq+1 RETURNING` inside the Start transaction, then task_seq/first_started_at set and attempt 1 inserted running. Retake: lock task, verify expected attempt number, insert attempt N+1 as `not_started` (no started_at), task → `retake_ready`. Starting it sets started_at from `clock_timestamp()` read after locks.
+
+## Phase 3E revised operation semantics (supersedes older operation identity description)
+`operation` and `operation_role` store reusable immutable presets. Existing schema and five revisions unchanged. Normalized operation name is the business identity across preset IDs, enforced in generation and cross-equipment repeat under the session row lock. Existing database partial unique constraint still applies per preset ID. Role assignments are canonicalized by named role for comparison, while stored signatures/history are preserved. Runtime permissions add INSERT only on operation and operation_role; no UPDATE or DELETE. No schema rewrite or historical migration required.

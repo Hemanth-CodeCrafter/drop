@@ -66,11 +66,17 @@ class Input(BaseModel):
     @classmethod
     def validate_text(cls,value): return check_text(value)
 Name=Annotated[str,StringConstraints(min_length=1,max_length=200)]
+class CustomOperation(Input):
+    name:Name
+    pattern:Literal['single','group','roles']
+    role_keys:list[Name]=Field(default_factory=list,max_length=30)
+    title_template:str|None=Field(default=None,max_length=1000)
 class Generate(Input):
     allocation_id:UUID
     environment_id:UUID
     workstation_id:UUID|None=None
-    operation_id:UUID
+    operation_id:UUID|None=None
+    custom_operation:CustomOperation|None=None
     materials:list[Name]=Field(default_factory=list,max_length=30)
     role_materials:dict[Name,Annotated[list[Name],Field(max_length=30)]]=Field(default_factory=dict,max_length=30)
 class SiteInput(Input):
@@ -171,11 +177,16 @@ def grippers(sid:UUID,db:DB,actor:Actor):
 @app.post('/api/v1/sessions/{sid}/grippers')
 def create_gripper(sid:UUID,p:AllocationInput,db:DB,actor:Actor,key:Key):
     data=p.model_dump(); return s.command(db,actor,key,['allocate',sid],data,lambda:s.create_allocation(db,actor,key,sid,data))
+def generation_payload(p):
+    data=p.model_dump()
+    if data['custom_operation'] is None: data.pop('custom_operation')
+    if data['operation_id'] is None: data.pop('operation_id')
+    return data
 @app.post('/api/v1/sessions/{sid}/generation-previews')
-def preview(sid:UUID,p:Generate,db:DB,actor:Actor): return s.generation_plan(db,actor,sid,p.model_dump())
+def preview(sid:UUID,p:Generate,db:DB,actor:Actor): return s.generation_plan(db,actor,sid,generation_payload(p))
 @app.post('/api/v1/sessions/{sid}/generation-batches')
 def generate(sid:UUID,p:Generate,db:DB,actor:Actor,key:Key):
-    data=p.model_dump(); return s.command(db,actor,key,['generate',sid],data,lambda:s.generate_batch(db,actor,key,sid,data))
+    data=generation_payload(p); return s.command(db,actor,key,['generate',sid],data,lambda:s.generate_batch(db,actor,key,sid,data))
 @app.get('/api/v1/sessions/{sid}/tasks')
 def tasks(sid:UUID,db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),allocation_id:UUID|None=None,status:Literal['pending','in_progress','completed','incomplete','retake_ready','voided','deleted']|None=None,search:str|None=Query(None,max_length=200),environment_id:UUID|None=None,workstation_id:UUID|None=None):
     if search:

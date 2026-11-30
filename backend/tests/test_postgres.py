@@ -226,7 +226,7 @@ def test_runtime_privilege_allowlist(pg,setup):
         for statement in sql.split(';'):
             if statement.strip(): db.exec_driver_sql(statement)
         db.execute(text('SET LOCAL ROLE drop_runtime'))
-        for table,privilege,allowed in [('audit_event','INSERT',True),('audit_event','UPDATE',False),('audit_event','DELETE',False),('task','DELETE',False),('task','UPDATE',False),('task_attempt','UPDATE',False),('app_user','UPDATE',False),('app_user','INSERT',False),('generation_batch','UPDATE',False),('idempotency_record','UPDATE',False)]:
+        for table,privilege,allowed in [('audit_event','INSERT',True),('audit_event','UPDATE',False),('audit_event','DELETE',False),('task','DELETE',False),('task','UPDATE',False),('task_attempt','UPDATE',False),('app_user','UPDATE',False),('app_user','INSERT',False),('generation_batch','UPDATE',False),('idempotency_record','UPDATE',False),('operation','INSERT',True),('operation','UPDATE',False),('operation','DELETE',False),('operation_role','INSERT',True),('operation_role','UPDATE',False),('operation_role','DELETE',False)]:
             assert db.scalar(text('SELECT has_table_privilege(:name,:priv)'),{'name':f'"drop".{table}','priv':privilege}) is allowed
         assert not db.scalar(text("SELECT has_schema_privilege('drop','CREATE')"))
         for table,column,allowed in [('task','status',True),('task','title_body',False),('task','signature_hash',False),('task','batch_id',False),('task_attempt','state',True),('task_attempt','task_id',False),('work_session','next_task_seq',False),('gripper_allocation','next_task_seq',True),('work_session','session_date',False)]:
@@ -243,6 +243,9 @@ def test_runtime_privilege_allowlist(pg,setup):
         aid=UUID(started['attempts'][0]['id'])
         done=s.command(db,actor,'grant-c',['complete',tid,aid],{},lambda:s.task_command(db,actor,'grant-c',tid,'complete',{},aid))
         assert done['status']=='completed'
+        custom={k:v for k,v in p.items() if k!='operation_id'}|{'materials':[],'role_materials':{'top':['Cup'],'base':['Tray']},'custom_operation':{'name':'Runtime stacking '+uuid4().hex,'pattern':'roles','role_keys':['top','base']}}
+        custom_result=s.command(db,actor,'grant-custom',['generate',sid],custom,lambda:s.generate_batch(db,actor,'grant-custom',sid,custom))
+        assert len(custom_result['tasks'])==1
         # An actual forbidden operation, not just privilege introspection.
         with pytest.raises(DBAPIError) as err:
             with db.begin_nested(): db.execute(text('DELETE FROM "drop".audit_event WHERE false'))
@@ -802,3 +805,67 @@ def test_dashboard_assignment_and_session_filters(pg,setup,signed_tokens,monkeyp
     assert client.get(path,headers=headers).json()['total']==0
     query=f"?site_id={session['site_id']}&session_date={session['session_date']}&shift_id={session['shift_id']}"
     assert [x['id'] for x in client.get('/api/v1/sessions'+query,headers=headers).json()]==[str(sid)]
+
+
+def test_dynamic_operations_name_pattern_and_template(pg,setup):
+    a,b,sid,p=setup
+    p={k:v for k,v in p.items() if k!='operation_id'}
+    p=p|{'custom_operation':{'name':'Stacking','pattern':'group'},'materials':['Red cup','Blue cup']}
+    with pg.begin() as db:
+        before=db.scalar(select(func.count()).select_from(m.operation))
+        assert len(s.generation_plan(db,a,sid,p).created)==1
+        assert db.scalar(select(func.count()).select_from(m.operation))==before
+    first=gen(pg,a,sid,p,'custom-first'); assert len(first['tasks'])==1
+    assert first['tasks'][0]['task_seq'] is None
+    assert gen(pg,a,sid,p,'custom-first')==first
+    same=p|{'custom_operation':{'name':' STACKING ','pattern':'group','title_template':'{operation} WITH {materials}'},'materials':['blue cup','red CUP']}
+    assert len(gen(pg,a,sid,same,'custom-duplicate')['skipped'])==1
+    different=p|{'custom_operation':{'name':'Arranging','pattern':'group'}}
+    assert len(gen(pg,a,sid,different,'custom-different')['tasks'])==1
+    individual=p|{'custom_operation':{'name':'Stacking','pattern':'single'}}
+    assert len(gen(pg,a,sid,individual,'custom-individual')['tasks'])==2
+    with pg.begin() as db:
+        assert db.scalar(select(func.count()).select_from(m.operation).where(m.operation.c.code.like('CUSTOM_%'),m.operation.c.name=='Stacking'))>=2
+
+
+def test_dynamic_roles_and_assignment_permissions(pg,setup):
+    a,b,sid,p=setup
+    p={k:v for k,v in p.items() if k!='operation_id'}
+    p=p|{'materials':[],'role_materials':{'content':['Water'],'destination':['Kettle']},'custom_operation':{'name':'Pouring','pattern':'roles','role_keys':['Content','Destination'],'title_template':'{operation} {content} into the {destination}'}}
+    with pg.begin() as db:
+        user=s.add(db,m.user,auth_user_id=uuid4(),operator_code=uuid4().hex,display_name='Operator',role='operator')
+    with pytest.raises(DomainError,match='Not assigned'):
+        gen(pg,user,sid,p,'unassigned')
+    with pg.begin() as db:
+        db.execute(insert(m.assignment).values(session_id=sid,user_id=user['id'],assigned_by=a['id']))
+    first=gen(pg,user,sid,p,'assigned'); assert first['tasks'][0]['title_body']=='POURING WATER INTO THE KETTLE'
+    reordered=p|{'custom_operation':p['custom_operation']|{'role_keys':['Destination','Content']}}
+    assert len(gen(pg,user,sid,reordered,'reordered')['skipped'])==1
+    swapped=p|{'role_materials':{'content':['Kettle'],'destination':['Water']}}
+    assert len(gen(pg,user,sid,swapped,'swapped')['tasks'])==1
+
+
+def test_dynamic_concurrent_presets_do_not_duplicate(pg,setup):
+    a,b,sid,p=setup
+    p={k:v for k,v in p.items() if k!='operation_id'}
+    p=p|{'custom_operation':{'name':'Packing','pattern':'single'},'materials':['Box']}
+    other=p|{'custom_operation':{'name':' PACKING ','pattern':'single','title_template':'{operation} THE {materials}'}}
+    results=race(lambda:gen(pg,a,sid,p,'race-a'),lambda:gen(pg,b,sid,other,'race-b'))
+    assert all(isinstance(r,dict) for r in results)
+    assert sum(len(r['tasks']) for r in results)==1
+    assert sum(len(r['skipped']) for r in results)==1
+
+
+def test_dynamic_repeat_cannot_bypass_name_duplicate(pg,setup):
+    from uuid import UUID
+    a,b,sid,p=setup
+    p={k:v for k,v in p.items() if k!='operation_id'}|{'custom_operation':{'name':'Folding','pattern':'single'},'materials':['Towel']}
+    source=gen(pg,a,sid,p,'source')['tasks'][0]
+    tid=UUID(source['id']); st=cmd(pg,a,tid,'start',{'allocated_seconds':60},'start')
+    cmd(pg,a,tid,'complete',{},'complete',UUID(st['attempts'][0]['id']))
+    with pg.begin() as db:
+        dest=s.create_allocation(db,a,'alloc-other',sid,dict(prefix='B',umi_left='3',umi_right='4'))
+    variant=p|{'allocation_id':dest['id'],'custom_operation':{'name':' FOLDING ','pattern':'single','title_template':'{operation} THE {materials}'}}
+    assert len(gen(pg,a,sid,variant,'destination')['tasks'])==1
+    with pytest.raises(DomainError,match='Matching task already exists'):
+        cmd(pg,a,tid,'retake',{'expected_last':1,'allocation_id':dest['id']},'repeat')
