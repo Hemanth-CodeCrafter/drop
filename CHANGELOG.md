@@ -104,3 +104,8 @@ See `docs/PHASE23_REPORT.md` for approved requirements, API contract, migration,
 - Added authenticated, role-scoped history list/options/detail with server pagination and effective attempt measures, direct audited measurement corrections, confirmed abandoned-selection recovery.
 - Supervisor session scope now also enforced by older session-bound APIs; new session creator assignment audited. Existing supervisor assignments must be provisioned; no self-enrolment into existing sessions or arbitrary membership API.
 - Existing migration head 0007 unchanged; reapply runtime grants for correction/creator assignment inserts. No files removed, no previous route paths or test names removed. 15 backend and 7 frontend cases added. Local 88 passed, 74 PostgreSQL skipped; standalone TS/API/syntax checks passed; full npm verification blocked. CI target 222. See `docs/PHASE3G_REPORT.md`.
+
+## Phase 3H — browser integration candidate
+- Baseline: merged Phase 3G `b23d0c4`, user-confirmed 222 passing tests.
+- Added six real-application Chromium journeys, isolated PostgreSQL 16 CI with restricted runtime database role and synthetic signed-token authentication. No production source changes or removed tests.
+- Local backend 88 passed/74 skipped; browser runner smoke and collection passed. Full app browser execution, PostgreSQL and frontend dependency-based checks pending CI. Target 162 backend + 60 frontend + 6 browser journeys (228). See `docs/PHASE3H_REPORT.md`.

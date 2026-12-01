@@ -49,3 +49,14 @@ Execution page, custom countdown, Finish/Confirm, editable measurements, abort a
 
 ## Phase 3G candidate
 Implement scoped, paginated task history and full attempt details, captured-minute/cycle correction with expected old values and append-only audit, supervisor/admin abandoned selection recovery using existing execution lock. Enforce supervisor session assignment across legacy session-bound APIs; provision existing authorized supervisor memberships as part of rollout, automatically assign creator only for truly new session. No schema migration; reapply runtime grants. Preserve previous 200 regression cases, target 222 (162 backend, 60 frontend). Local PostgreSQL/frontend dependencies not available; fresh CI and browser-level validation required. Next: deferred 3C simplified authentication, 3H end-to-end browser and live Supabase checks, Phase 4 productivity reporting/exports, Phase 5 pilot. No cross-session retake feature.
+
+## Phase 3H candidate (current plan supersedes earlier phase ordering)
+Per user direction proceed to browser integration now using existing provisioned
+Supabase email/password login; Phase 3C remains deferred. Six isolated browser
+journeys against the built UI, real FastAPI and restricted PostgreSQL role have
+been added in a dedicated workflow, with synthetic external authentication only.
+Acceptance: original 162 backend and 60 frontend cases, full typecheck/build,
+plus all six browser journeys. Actual Supabase authentication and device-level
+alarm/lock-screen checks remain separate. Next: Phase 4 reporting/exports, Phase
+5 deployment/pilot; finish deferred authentication before operational rollout.
+See `PHASE3H_REPORT.md` and `../e2e/README.md`.

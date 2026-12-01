@@ -214,3 +214,16 @@ Alembic heads: 0007_execution_finish (head). Full offline upgrade SQL generation
 Strict standalone tsc API/types/execution-utils: exit 0. Node API mock assertion scenarios: 7 passed. TS/TSX syntax compilation: 21 files, 0 errors. Python compileall: passed.
 npm install bounded 15s: exit 124 (timed out). npm run typecheck: exit 2, missing vite/client types. npm test: exit 127, vitest not found. npm run build: exit 2, blocked at TypeScript check; Vite not executed. No actual full frontend or browser verification claimed.
 Fresh GitHub CI acceptance target: 162 backend + 60 frontend = 222, zero skipped/failed, full typecheck and build. Live Supabase, restricted-role integration and browser checks still pending.
+
+Phase 3H browser integration candidate (merged Phase 3G baseline b23d0c4)
+Previous CI baseline: user-reported 222 passing tests (162 backend, 60 frontend).
+Fresh local pytest: 88 passed, 74 skipped (PostgreSQL not configured), 162 collected.
+Python browser suite compilation and --collect-only: six new journeys collected.
+Playwright 1.57.0 + system Chromium: isolated static page smoke passed.
+Strict standalone TypeScript API/configuration/utility check: passed.
+npm installation attempt timed out (exit 124).
+Full frontend typecheck: blocked (vite/client missing).
+Vitest: blocked (not installed). Vite production build: blocked at TypeScript.
+Integrated browser journeys: NOT EXECUTED (no PostgreSQL and no built frontend).
+Expected new CI target: 162 backend + 60 Vitest + six browser journeys; 228 total.
+No production source, prior migrations, existing tests or previous CI workflows modified.

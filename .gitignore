@@ -10,3 +10,6 @@ dist/
 .env.local
 .env.*.local
 coverage/
+
+# Synthetic browser-test failure diagnostics
+e2e-artifacts/
