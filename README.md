@@ -79,3 +79,12 @@ Choose an available task from the dashboard to open a separate tab, set minutes/
 Open **History** in the header, filter completed/aborted/incomplete/active selections by working date, site, shift, performer, equipment, operation or workspace, and open a task to inspect its attempt history. Corrections update only captured minutes and cycles on valid completed attempts, require reason and expected old values, and preserve original values in the audit. Operators can correct their own attempts directly; assigned supervisors and administrators can correct authorized attempts. Use Active selections and Recover abandoned selection to release or abort abandoned work; confirmed recovery is audited and preserves numbering/previous completed retakes.
 
 **Deployment access change:** supervisors now require explicit `session_assignment` membership for existing sessions (history and legacy session-bound API paths). Newly created sessions assign their supervisor creator automatically, but no self-enrolment into existing sessions. Administrator/deployment owner must provision existing authorized memberships before rollout. No new schema migration; ensure head `0007_execution_finish`, reapply `backend/scripts/runtime_grants.sql` with migration owner, use restricted runtime credentials. See `docs/PHASE3G_REPORT.md` for provisioning example and actual test limits. CI target 162 backend + 60 frontend = 222; full browser and live DB verification remains pending.
+
+## Browser integration (Phase 3H)
+The independent `DROP browser integration` GitHub Actions workflow builds the
+real UI and exercises six Playwright/Chromium journeys against FastAPI and a
+fresh PostgreSQL instance with restricted runtime privileges. It uses synthetic
+identity-provider responses and signed test tokens only; it does not add a
+production auth bypass. See [local testing and safety instructions](e2e/README.md)
+and [Phase 3H report](docs/PHASE3H_REPORT.md). The existing two CI workflows remain
+required. Real Supabase login and physical-device alarm tests remain outstanding.
