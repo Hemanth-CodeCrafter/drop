@@ -205,3 +205,12 @@ SKIPPED [1] tests/test_postgres.py:1148: DROP_TEST_DATABASE_URL not set; Postgre
 Alembic head 0007_execution_finish; full/incremental offline SQL generated.
 Strict standalone tsc passed; 20 TS/TSX syntax checks passed; 11 standalone Node assertion scenarios passed.
 npm install timed out (124). Full typecheck/build blocked: missing vite/client. Vitest unavailable. No browser/live PostgreSQL verification. CI target 147 backend + 53 frontend = 200.
+
+===== Phase 3G — actual local verification =====
+Baseline: drop-main (6).zip / 9849e239f4dc69fcd8f7dd68f6ac3b7c59c01f42.
+User reported Phase 3F CI: 147 backend + 53 frontend = 200 passed (historical, not rerun here).
+Phase 3G pytest -q -ra: 88 passed, 74 skipped in 1.67s; 162 collected. All 74 skips require DROP_TEST_DATABASE_URL (no PostgreSQL configured). No local failures. 15 new backend cases (5 pure + 10 PG), 7 new Vitest cases.
+Alembic heads: 0007_execution_finish (head). Full offline upgrade SQL generation exit 0 (494 lines); prior migrations unchanged.
+Strict standalone tsc API/types/execution-utils: exit 0. Node API mock assertion scenarios: 7 passed. TS/TSX syntax compilation: 21 files, 0 errors. Python compileall: passed.
+npm install bounded 15s: exit 124 (timed out). npm run typecheck: exit 2, missing vite/client types. npm test: exit 127, vitest not found. npm run build: exit 2, blocked at TypeScript check; Vite not executed. No actual full frontend or browser verification claimed.
+Fresh GitHub CI acceptance target: 162 backend + 60 frontend = 222, zero skipped/failed, full typecheck and build. Live Supabase, restricted-role integration and browser checks still pending.

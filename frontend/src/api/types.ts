@@ -31,3 +31,13 @@ export type EquipmentSnapshot=EquipmentConfiguration & Pick<Gripper,'prefix'>;
 export interface EquipmentEditInput extends EquipmentInput {reason:string;expected:EquipmentSnapshot}
 export interface WorkspaceNames {environment_name:string;workstation_name:string|null}
 export interface ResolvedWorkspace {environment:Named;workstation:(Named & {environment_id:UUID})|null}
+
+export type HistoryStatus=TaskStatus|'all'|'aborted'|'selected';
+export interface HistoryFilters {date_from?:string;date_to?:string;site_id?:UUID;shift_id?:UUID;performer_id?:UUID;environment_id?:UUID;workstation_id?:UUID;operation_id?:UUID;allocation_id?:UUID;status?:HistoryStatus;search?:string}
+export interface HistoryRow extends Task {session_date:string;site_id:UUID;shift_id:UUID;site_name:string;shift_name:string;environment_name:string;workstation_name:string|null;operation_name:string;allocation_prefix:string;effective_attempt_number:number|null;effective_captured_minutes:number|string|null;effective_cycles:number|null;effective_performer_name:string|null}
+export interface HistoryPageResult {items:HistoryRow[];has_more:boolean}
+export type HistoryOptions=Record<'site'|'shift'|'environment'|'workstation'|'operation'|'performer'|'allocation',{id:UUID;name:string;operator_code?:string}[]>;
+export interface MeasurementCorrection {id:UUID;field:string;old_value:string|number|null;new_value:string|number|null;reason:string;author_name:string;created_at:string}
+export type HistoryAttempt=TaskDetail['attempts'][number]&{performer_name:string|null;can_correct:boolean;corrections:MeasurementCorrection[];abort_reason?:string|null;invalid_reason?:string|null};
+export interface HistoryDetail extends Omit<TaskDetail,'attempts'|'gripper_allocation'> {attempts:HistoryAttempt[];gripper_allocation:Gripper|null;session:WorkSession;recovery_selection_id:UUID|null;recovery_selected_by:string|null;recovery_picked_at:string|null;site_name:string;shift_name:string;environment_name:string;workstation_name:string|null;operation_name:string}
+export interface CorrectionInput {cycles:number;captured_minutes:number;reason:string;expected:{cycles:number|null;captured_minutes:number|string|null}}

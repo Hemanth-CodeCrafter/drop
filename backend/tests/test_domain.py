@@ -229,7 +229,7 @@ class Policy(unittest.TestCase):
             authorize(act, "supervisor")
 
     def test_privileged_actions(self):
-        for act in ("void", "reopen_session", "correct_attempt", "manage_users"):
+        for act in ("void", "reopen_session", "recover_selection", "manage_users"):
             self.denied(act, "operator", assigned_to_session=True, is_attempt_performer=True)
         self.denied("manage_users", "supervisor")
         authorize("manage_users", "administrator")

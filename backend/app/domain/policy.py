@@ -22,7 +22,8 @@ _RULES: dict[str, tuple[frozenset[str], bool, bool]] = {
     "generate":         (frozenset(ROLES), True, False),                       # provisional: not yet decided
     "delete_pending":   (frozenset(ROLES), True, False),                       # provisional
     "void":             (frozenset({SUPERVISOR, ADMIN}), False, False),        # recommended
-    "correct_attempt":  (frozenset({SUPERVISOR, ADMIN}), False, False),        # recommended
+    "correct_attempt":  (frozenset(ROLES), False, True),                       # Phase 3G: own attempt for operator
+    "recover_selection": (frozenset({SUPERVISOR, ADMIN}), False, False),       # Phase 3G: session scope checked in service
     "reopen_session":   (frozenset({SUPERVISOR, ADMIN}), False, False),        # approved (explicit, audited)
     "open_session":     (frozenset({SUPERVISOR, ADMIN}), False, False),        # provisional
     "close_session":    (frozenset({SUPERVISOR, ADMIN}), False, False),        # provisional

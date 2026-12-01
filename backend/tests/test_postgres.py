@@ -60,6 +60,8 @@ def setup(pg):
         b=s.add(db,m.user,auth_user_id=uuid4(),operator_code=suffix+'b',display_name='B',role='supervisor')
         site=s.add(db,m.site,name=suffix); shift=s.add(db,m.shift,name=suffix,start_time=time(8),end_time=time(14))
         session=s.session_open(db,a,'open'+suffix,dict(site_id=site['id'],shift_id=shift['id'],session_date=date(2026,11,30)))
+        # Both supervisors in this fixture are authorized for this session.
+        db.execute(insert(m.assignment).values(session_id=session['id'],user_id=b['id'],assigned_by=a['id']))
         env=s.add(db,m.environment,name=suffix,normalized_name=suffix)
         op=s.add(db,m.operation,code=suffix,name='Sorting',pattern='single',title_template='{operation} {materials}')
         allocation=s.create_allocation(db,a,'alloc',session['id'],dict(prefix='A',umi_left='1',umi_right='2'))
@@ -226,7 +228,7 @@ def test_runtime_privilege_allowlist(pg,setup):
         for statement in sql.split(';'):
             if statement.strip(): db.exec_driver_sql(statement)
         db.execute(text('SET LOCAL ROLE drop_runtime'))
-        for table,privilege,allowed in [('audit_event','INSERT',True),('audit_event','UPDATE',False),('audit_event','DELETE',False),('task','DELETE',False),('task','UPDATE',False),('task_attempt','UPDATE',False),('app_user','UPDATE',False),('app_user','INSERT',False),('generation_batch','UPDATE',False),('idempotency_record','UPDATE',False),('operation','INSERT',True),('operation','UPDATE',False),('operation','DELETE',False),('operation_role','INSERT',True),('operation_role','UPDATE',False),('operation_role','DELETE',False)]:
+        for table,privilege,allowed in [('audit_event','INSERT',True),('audit_event','UPDATE',False),('audit_event','DELETE',False),('task','DELETE',False),('task','UPDATE',False),('task_attempt','UPDATE',False),('app_user','UPDATE',False),('app_user','INSERT',False),('generation_batch','UPDATE',False),('idempotency_record','UPDATE',False),('operation','INSERT',True),('operation','UPDATE',False),('operation','DELETE',False),('operation_role','INSERT',True),('operation_role','UPDATE',False),('operation_role','DELETE',False),('attempt_correction','INSERT',True),('attempt_correction','UPDATE',False),('attempt_correction','DELETE',False),('session_assignment','UPDATE',False),('session_assignment','DELETE',False)]:
             assert db.scalar(text('SELECT has_table_privilege(:name,:priv)'),{'name':f'"drop".{table}','priv':privilege}) is allowed
         assert not db.scalar(text("SELECT has_schema_privilege('drop','CREATE')"))
         for table,column,allowed in [('task','status',True),('task','title_body',False),('task','signature_hash',False),('task','batch_id',False),('task_attempt','state',True),('task_attempt','task_id',False),('work_session','next_task_seq',False),('gripper_allocation','next_task_seq',True),('gripper_allocation','prefix',True),('gripper_allocation','umi_right',True),('gripper_allocation','session_id',False),('gripper_allocation','id',False),('attempt_device','umi_right',False),('work_session','session_date',False)]:
@@ -255,6 +257,14 @@ def test_runtime_privilege_allowlist(pg,setup):
         complete_data=finish_data|{'cycles':8,'captured_minutes':2}
         done=s.command(db,actor,'grant-c',['complete',tid,aid],complete_data,lambda:s.task_command(db,actor,'grant-c',tid,'complete',complete_data,aid))
         assert done['status']=='completed'
+        from app import history as h
+        correction={'cycles':9,'captured_minutes':3,'reason':'Restricted role correction','expected':{'cycles':8,'captured_minutes':2}}
+        corrected=s.command(db,actor,'grant-correct',['history_correct',tid,aid],correction,lambda:h.correct(db,actor,'grant-correct',tid,aid,correction))
+        assert corrected['cycles']==9 and corrected['captured_minutes']==3
+        assert h.history_detail(db,actor,tid)['attempts'][0]['corrections']
+        session=s.one(db,m.work_session,sid)
+        created=s.session_open(db,actor,'grant-open',dict(site_id=session['site_id'],shift_id=session['shift_id'],session_date=date(2026,12,30)))
+        assert s.assigned(db,actor,created['id'])
         custom={k:v for k,v in p.items() if k!='operation_id'}|{'materials':[],'role_materials':{'top':['Cup'],'base':['Tray']},'custom_operation':{'name':'Runtime stacking '+uuid4().hex,'pattern':'roles','role_keys':['top','base']}}
         custom_result=s.command(db,actor,'grant-custom',['generate',sid],custom,lambda:s.generate_batch(db,actor,'grant-custom',sid,custom))
         assert len(custom_result['tasks'])==1
@@ -945,6 +955,7 @@ def test_free_text_workspace_concurrent_registration_across_sessions(pg,setup):
     with pg.begin() as db:
         session=s.one(db,m.work_session,sid)
         other=s.session_open(db,a,'next-day',dict(site_id=session['site_id'],shift_id=session['shift_id'],session_date=date(2026,12,1)))
+        db.execute(insert(m.assignment).values(session_id=other['id'],user_id=b['id'],assigned_by=a['id']))
     data={'environment_name':'Warehouse '+uuid4().hex,'workstation_name':'Table 1'}
     result=race(lambda:_workspace(pg,a,sid,'first',data),lambda:_workspace(pg,b,other['id'],'second',data|{'workstation_name':' table  1 '}))
     assert all(isinstance(x,dict) for x in result)
@@ -1151,3 +1162,260 @@ def test_finish_rejects_stale_selection_and_other_actor(pg,setup):
     aid=UUID(started['attempts'][0]['id']); token=UUID(started['selection_id'])
     with pytest.raises(DomainError):cmd(pg,a,tid,'finish',{'selection_id':uuid4()},'stale',aid)
     with pytest.raises(DomainError):cmd(pg,b,tid,'finish',{'selection_id':token},'other',aid)
+
+# Phase 3G: role-scoped history, append-only correction and abandoned-selection recovery.
+def _history_actor(db, role, sid=None, assigned_by=None):
+    actor=s.add(db,m.user,auth_user_id=uuid4(),operator_code=uuid4().hex,display_name=f'History {role}',role=role)
+    if sid is not None: db.execute(insert(m.assignment).values(session_id=sid,user_id=actor['id'],assigned_by=assigned_by['id']))
+    return actor
+
+
+def _history_done(pg,actor,tid,key='history'):
+    started=cmd(pg,actor,tid,'start',{'allocated_seconds':260},key+'-start')
+    aid=UUID(started['attempts'][-1]['id']); token=UUID(started['selection_id'])
+    cmd(pg,actor,tid,'finish',{'selection_id':token},key+'-finish',aid)
+    result=cmd(pg,actor,tid,'complete',{'selection_id':token,'cycles':8,'captured_minutes':4},key+'-complete',aid)
+    return aid,result
+
+
+def _history_correct(pg,actor,tid,aid,key,payload):
+    from app import history as h
+    with pg.begin() as db:
+        return s.command(db,actor,key,['history_correct',tid,aid],payload,lambda:h.correct(db,actor,key,tid,aid,payload))
+
+
+def _history_recover(pg,actor,tid,token,key):
+    from app import history as h
+    payload={'selection_id':token}
+    with pg.begin() as db:
+        return s.command(db,actor,key,['history_recover',tid],payload,lambda:h.recover(db,actor,key,tid,payload))
+
+
+def test_history_filters_pagination_and_effective_measurements(pg,setup):
+    from app import history as h
+    a,b,sid,p=setup
+    ids=[UUID(x['id']) for x in gen(pg,a,sid,p,'history-g')['tasks']]
+    aid,done=_history_done(pg,a,ids[0])
+    with pg.begin() as db:
+        session=s.one(db,m.work_session,sid)
+        filters={'site_id':session['site_id'],'date_from':session['session_date'],'date_to':session['session_date'],'shift_id':session['shift_id'],'allocation_id':p['allocation_id']}
+        completed=h.history_list(db,a,filters,50,0)
+        assert [x['id'] for x in completed['items']]==[ids[0]]
+        assert completed['items'][0]['effective_captured_minutes']==4 and completed['items'][0]['effective_cycles']==8
+        assert completed['items'][0]['effective_performer_name']==a['display_name']
+        first=h.history_list(db,a,filters|{'status':'all'},1,0)
+        second=h.history_list(db,a,filters|{'status':'all'},1,1)
+        assert first['has_more'] and not second['has_more'] and {first['items'][0]['id'],second['items'][0]['id']}==set(ids)
+        assert h.history_list(db,a,filters|{'search':'a-01'},50,0)['items'][0]['id']==ids[0]
+        assert h.history_list(db,a,filters|{'search':'%'},50,0)['items']==[]
+        assert h.history_list(db,a,filters|{'performer_id':b['id']},50,0)['items']==[]
+        assert h.history_list(db,a,filters|{'environment_id':p['environment_id'],'operation_id':p['operation_id']},50,0)['items'][0]['id']==ids[0]
+        options=h.filter_options(db,a)
+        assert options['performer'][0]['id']==a['id'] and any(x['id']==p['allocation_id'] for x in options['allocation'])
+        detail=h.history_detail(db,a,ids[0]); attempt=detail['attempts'][0]
+        assert attempt['id']==aid and attempt['performer_name']==a['display_name'] and attempt['device']['umi_left']=='1'
+        assert attempt['finished_at']==attempt['ended_at'] and detail['effective_attempt_number']==1
+
+
+def test_history_scope_and_legacy_task_access(pg,setup,signed_tokens,monkeypatch):
+    from app import main as api, history as h
+    from tests.http_client import Client
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        op=_history_actor(db,'operator',sid,a)
+        outsider=_history_actor(db,'operator')
+        supervisor=_history_actor(db,'supervisor')
+        admin=_history_actor(db,'administrator')
+    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); aid,done=_history_done(pg,op,tid)
+    monkeypatch.setattr(api,'engine',lambda:pg)
+    client=Client(api.app)
+    def hdr(actor,key='h'):return {'Authorization':'Bearer '+signed_tokens(sub=str(actor['auth_user_id'])),'Idempotency-Key':key}
+    detail=f'/api/v1/history/tasks/{tid}'
+    for actor in (op,a,b,admin): assert client.get(detail,headers=hdr(actor)).status_code==200
+    for actor in (outsider,supervisor):
+        assert client.get(detail,headers=hdr(actor)).status_code==403
+        assert client.get(f'/api/v1/tasks/{tid}',headers=hdr(actor)).status_code==403
+        result=client.get('/api/v1/history?allocation_id='+str(p['allocation_id']),headers=hdr(actor)); assert result.status_code==200 and result.json()['items']==[]
+    assert client.get(f'/api/v1/sessions/{sid}/tasks',headers=hdr(supervisor)).status_code==403
+    assert client.get(f'/api/v1/sessions/{sid}/summary',headers=hdr(supervisor)).status_code==403
+    assert client.get('/api/v1/history/filters',headers=hdr(supervisor)).json()['performer']==[]
+    assert client.get('/api/v1/history?date_from=2026-12-02&date_to=2026-12-01',headers=hdr(admin)).status_code==422
+    assert client.get('/api/v1/history?limit=101',headers=hdr(admin)).status_code==422
+
+
+def test_history_operator_own_attempt_after_assignment_removed(pg,setup):
+    from sqlalchemy import delete
+    from app import history as h
+    a,b,sid,p=setup
+    with pg.begin() as db: op=_history_actor(db,'operator',sid,a)
+    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); aid,_=_history_done(pg,op,tid)
+    cmd(pg,a,tid,'retake',{'expected_last':1},'retake')
+    aid2,_=_history_done(pg,b,tid,'retake2')
+    with pg.begin() as db:
+        db.execute(delete(m.assignment).where(m.assignment.c.user_id==op['id']))
+        result=h.history_detail(db,op,tid)
+        assert [x['id'] for x in result['attempts']]==[aid]
+        assert result['gripper_allocation'] is None and result['effective_attempt_number'] is None
+        assert h.history_list(db,op,{'allocation_id':p['allocation_id']},50,0)['items'][0]['effective_performer_name'] is None
+        assert h.history_list(db,op,{'allocation_id':p['allocation_id'],'performer_id':b['id']},50,0)['items']==[]
+        assert h.filter_options(db,op)['performer'][0]['id']==op['id']
+    payload={'cycles':7,'captured_minutes':3,'reason':'Own correction','expected':{'cycles':8,'captured_minutes':4}}
+    assert _history_correct(pg,op,tid,aid,'correct-own',payload)['cycles']==7
+    with pytest.raises(DomainError) as err:_history_correct(pg,op,tid,aid2,'correct-other',payload)
+    assert err.value.code=='UNAUTHORIZED_ACTION'
+
+
+def test_history_direct_correction_all_roles_and_stale_retry(pg,setup,signed_tokens,monkeypatch):
+    from app import main as api, history as h
+    from tests.http_client import Client
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        op=_history_actor(db,'operator',sid,a)
+        peer=_history_actor(db,'operator',sid,a)
+        outsider=_history_actor(db,'supervisor')
+        admin=_history_actor(db,'administrator')
+    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); aid,done=_history_done(pg,op,tid)
+    monkeypatch.setattr(api,'engine',lambda:pg); client=Client(api.app)
+    path=f'/api/v1/history/tasks/{tid}/attempts/{aid}/correct'
+    def hdr(actor,key):return {'Authorization':'Bearer '+signed_tokens(sub=str(actor['auth_user_id'])),'Idempotency-Key':key}
+    p1={'cycles':9,'captured_minutes':3.5,'reason':'Wrong input','expected':{'cycles':8,'captured_minutes':4}}
+    for actor in (peer,outsider):assert client.post(path,json=p1,headers=hdr(actor,'deny')).status_code==403
+    for invalid in (p1|{'captured_minutes':3.1234},p1|{'cycles':-1},p1|{'started_at':'2026-12-01T00:00:00Z'}):
+        assert client.post(path,json=invalid,headers=hdr(op,'invalid')).status_code==422
+    result=client.post(path,json=p1,headers=hdr(op,'first'));assert result.status_code==200,result.text
+    assert result.json()['captured_minutes']==3.5 and result.json()['cycles']==9
+    assert client.post(path,json=p1,headers=hdr(op,'first')).json()==result.json()
+    assert client.post(path,json=p1,headers=hdr(op,'stale')).status_code==409
+    p2={'cycles':10,'captured_minutes':3.5,'reason':'Supervisor correction','expected':{'cycles':9,'captured_minutes':3.5}}
+    assert client.post(path,json=p2,headers=hdr(b,'second')).status_code==200
+    p3={'cycles':10,'captured_minutes':4,'reason':'Admin correction','expected':{'cycles':10,'captured_minutes':3.5}}
+    assert client.post(path,json=p3,headers=hdr(admin,'third')).status_code==200
+    with pg.begin() as db:
+        corrected=h.history_detail(db,a,tid); current=corrected['attempts'][0]
+        assert corrected['task_id']==done['task_id']=='A-01' and corrected['effective_attempt_number']==1
+        assert current['cycles']==10 and current['captured_minutes']==4 and current['performer_id']==op['id']
+        for field in ('started_at','finished_at','ended_at','allocated_seconds'):
+            from fastapi.encoders import jsonable_encoder
+            assert jsonable_encoder(current[field])==done['attempts'][0][field]
+        assert len(current['corrections'])==4
+        peer_attempt=h.history_detail(db,peer,tid)['attempts'][0]
+        assert peer_attempt['cycles']==10 and not peer_attempt['can_correct'] and peer_attempt['corrections']==[]
+        assert len(h.history_detail(db,op,tid)['attempts'][0]['corrections'])==4
+        assert {r['author_id'] for r in current['corrections']}=={op['id'],b['id'],admin['id']}
+        assert db.scalar(select(func.count()).select_from(m.audit).where(m.audit.c.entity_id==aid,m.audit.c.action=='correct_attempt'))==3
+        assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==2
+
+
+def test_history_correction_retakes_and_closed_sessions(pg,setup):
+    from app import history as h
+    a,b,sid,p=setup
+    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); aid,_=_history_done(pg,a,tid)
+    cmd(pg,a,tid,'retake',{'expected_last':1},'retake')
+    aid2,_=_history_done(pg,b,tid,'second')
+    with pg.begin() as db:s.session_transition(db,a,'close',sid,'close')
+    p1={'cycles':10,'captured_minutes':5,'reason':'Correct first','expected':{'cycles':8,'captured_minutes':4}}
+    _history_correct(pg,a,tid,aid,'first-correct',p1)
+    with pg.begin() as db:
+        result=h.history_list(db,a,{'allocation_id':p['allocation_id']},50,0)['items'][0]
+        assert result['effective_attempt_number']==2 and result['effective_captured_minutes']==4
+    _history_correct(pg,b,tid,aid2,'second-correct',p1)
+    with pg.begin() as db:
+        result=h.history_list(db,a,{'allocation_id':p['allocation_id']},50,0)['items'][0]
+        assert result['effective_attempt_number']==2 and result['effective_captured_minutes']==5 and result['effective_performer_name']==b['display_name']
+        assert s.one(db,m.work_session,sid)['status']=='closed'
+
+
+def test_history_recovery_selected_and_running_attempts(pg,setup):
+    from app import history as h
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        op=_history_actor(db,'operator',sid,a)
+        outsider=_history_actor(db,'supervisor')
+    t1,t2=[UUID(x['id']) for x in gen(pg,a,sid,p,'g')['tasks']]
+    chosen=pick(pg,op,t1,'pick-first'); token=UUID(chosen['selection_id'])
+    with pytest.raises(DomainError) as err:_history_recover(pg,op,t1,token,'deny-op')
+    assert err.value.code=='UNAUTHORIZED_ACTION'
+    with pytest.raises(DomainError) as err:_history_recover(pg,outsider,t1,token,'deny-super')
+    assert err.value.code=='UNAUTHORIZED_ACTION'
+    with pg.begin() as db:
+        assert h.history_detail(db,b,t1)['recovery_selection_id']==token
+        assert h.history_list(db,b,{'status':'selected','allocation_id':p['allocation_id']},50,0)['items'][0]['id']==t1
+    recovered=_history_recover(pg,b,t1,token,'release'); assert recovered['recovered']
+    assert _history_recover(pg,b,t1,token,'release')==recovered
+    started=cmd(pg,op,t1,'start',{'allocated_seconds':260},'start'); token2=UUID(started['selection_id']);aid=UUID(started['attempts'][0]['id'])
+    assert token2!=token
+    with pytest.raises(DomainError) as err:_history_recover(pg,b,t1,token,'stale')
+    assert err.value.code=='STALE_SELECTION'
+    # Legacy abort must not permit an unassigned supervisor to bypass recovery scope.
+    with pytest.raises(DomainError) as err:cmd(pg,outsider,t1,'abort',{'reason':'Bypass'},'deny-legacy',aid)
+    assert err.value.code=='UNAUTHORIZED_ACTION'
+    _history_recover(pg,b,t1,token2,'abort')
+    with pg.begin() as db:
+        result=h.history_detail(db,b,t1);assert result['status']=='incomplete' and result['task_id'] is None
+        assert result['attempts'][0]['state']=='aborted' and result['attempts'][0]['device']['umi_left']=='1'
+        assert not result['attempts'][0]['can_correct']
+        assert h.history_list(db,b,{'status':'aborted','allocation_id':p['allocation_id']},50,0)['items'][0]['id']==t1
+        assert db.scalar(select(func.count()).select_from(m.audit).where(m.audit.c.action=='recover_selection',m.audit.c.entity_id.in_([token,token2])))==2
+    assert pick(pg,op,t2,'next')['provisional_task_id']=='A-01'
+
+
+def test_history_recovery_finished_retake_preserves_effective(pg,setup):
+    from app import history as h
+    a,b,sid,p=setup
+    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); aid,_=_history_done(pg,a,tid)
+    cmd(pg,a,tid,'retake',{'expected_last':1},'retake')
+    started=cmd(pg,a,tid,'start',{'allocated_seconds':205},'start2');token=UUID(started['selection_id']);aid2=UUID(started['attempts'][-1]['id'])
+    finished=cmd(pg,a,tid,'finish',{'selection_id':token},'finish2',aid2)
+    _history_recover(pg,b,tid,token,'recover')
+    with pg.begin() as db:
+        result=h.history_detail(db,b,tid)
+        assert result['status']=='completed' and result['task_id']=='A-01' and result['effective_attempt_number']==1
+        assert result['attempts'][1]['state']=='aborted'
+        assert result['attempts'][1]['finished_at']==result['attempts'][1]['ended_at']
+        assert result['attempts'][0]['captured_minutes']==4 and s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==2
+    with pytest.raises(DomainError):cmd(pg,a,tid,'complete',{'selection_id':token,'cycles':8,'captured_minutes':3},'stale-complete',aid2)
+
+
+def test_history_recovery_races_confirmation(pg,setup):
+    a,b,sid,p=setup
+    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id'])
+    started=cmd(pg,a,tid,'start',{'allocated_seconds':260},'start');aid=UUID(started['attempts'][0]['id']);token=UUID(started['selection_id'])
+    cmd(pg,a,tid,'finish',{'selection_id':token},'finish',aid)
+    x,y=race(lambda:cmd(pg,a,tid,'complete',{'selection_id':token,'cycles':8,'captured_minutes':4},'confirm',aid),lambda:_history_recover(pg,b,tid,token,'recover'))
+    assert sum(isinstance(v,dict) for v in (x,y))==1
+    with pg.begin() as db:
+        t=s.one(db,m.task,tid); attempt=s.one(db,m.attempt,aid)
+        assert (t['status'],attempt['state']) in [('completed','completed'),('incomplete','aborted')]
+        assert s.selection_for_task(db,tid) is None
+        assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==(2 if t['status']=='completed' else 1)
+
+
+def test_history_supervisor_session_creation_does_not_self_enrol_existing(pg,setup):
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        outsider=_history_actor(db,'supervisor')
+        session=s.one(db,m.work_session,sid)
+        data={k:session[k] for k in ('site_id','shift_id','session_date')}
+        assert s.assigned(db,a,sid)
+        with pytest.raises(DomainError) as err:s.session_open(db,outsider,'existing',data)
+        assert err.value.code=='UNAUTHORIZED_ACTION' and not s.assigned(db,outsider,sid)
+        new=s.session_open(db,outsider,'new',data|{'session_date':date(2026,12,10)})
+        assert s.assigned(db,outsider,new['id']) and not s.assigned(db,a,new['id'])
+        assert db.scalar(select(func.count()).select_from(m.audit).where(m.audit.c.action=='assign_session_creator',m.audit.c.entity_id==new['id']))==1
+
+
+def test_history_concurrent_corrections_and_replay_authorization(pg,setup):
+    from sqlalchemy import delete
+    a,b,sid,p=setup
+    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); aid,_=_history_done(pg,a,tid)
+    common={'cycles':9,'captured_minutes':3,'reason':'Concurrent correction','expected':{'cycles':8,'captured_minutes':4}}
+    second=common|{'cycles':10}
+    x,y=race(lambda:_history_correct(pg,a,tid,aid,'correction-a',common),lambda:_history_correct(pg,b,tid,aid,'correction-b',second))
+    assert sum(isinstance(v,dict) for v in (x,y))==1
+    loser=next(v for v in (x,y) if isinstance(v,DomainError));assert loser.code=='STALE_ATTEMPT'
+    winner,body,key=(a,common,'correction-a') if isinstance(x,dict) else (b,second,'correction-b')
+    with pg.begin() as db:
+        assert db.scalar(select(func.count()).select_from(m.correction).where(m.correction.c.attempt_id==aid))==2
+        db.execute(delete(m.assignment).where(m.assignment.c.user_id==winner['id'],m.assignment.c.session_id==sid))
+    with pytest.raises(DomainError) as err:_history_correct(pg,winner,tid,aid,key,body)
+    assert err.value.code=='UNAUTHORIZED_ACTION'

@@ -46,3 +46,6 @@ Add session-scoped free-text workspace registration, separate equipment/prefix i
 
 ## Phase 3F candidate
 Execution page, custom countdown, Finish/Confirm, editable measurements, abort and retake, cross-equipment repeat and recovery implemented. CI target 200 tests; full frontend and PostgreSQL verification pending. Next 3G history, deferred 3C auth, 3H browser integration, Phase 4 reporting and Phase 5 pilot.
+
+## Phase 3G candidate
+Implement scoped, paginated task history and full attempt details, captured-minute/cycle correction with expected old values and append-only audit, supervisor/admin abandoned selection recovery using existing execution lock. Enforce supervisor session assignment across legacy session-bound APIs; provision existing authorized supervisor memberships as part of rollout, automatically assign creator only for truly new session. No schema migration; reapply runtime grants. Preserve previous 200 regression cases, target 222 (162 backend, 60 frontend). Local PostgreSQL/frontend dependencies not available; fresh CI and browser-level validation required. Next: deferred 3C simplified authentication, 3H end-to-end browser and live Supabase checks, Phase 4 productivity reporting/exports, Phase 5 pilot. No cross-session retake feature.

@@ -26,9 +26,13 @@ def add(db,table,**values): return dict(db.execute(insert(table).values(**values
 def change(db,table,ident,**values): return dict(db.execute(update(table).where(table.c.id==ident).values(**values).returning(table)).mappings().one())
 def assigned(db,actor,sid): return db.scalar(select(m.assignment.c.user_id).where(m.assignment.c.user_id==actor['id'],m.assignment.c.session_id==sid)) is not None
 def permit(db,actor,action,sid=None,performer=None):
-    policy.authorize(action,actor['role'],is_active=actor['is_active'],assigned_to_session=assigned(db,actor,sid) if sid else False,is_attempt_performer=performer==actor['id'])
+    member=assigned(db,actor,sid) if sid else False
+    policy.authorize(action,actor['role'],is_active=actor['is_active'],assigned_to_session=member,is_attempt_performer=performer==actor['id'])
+    # Phase 3G: older command paths must not bypass supervisor history/recovery scope.
+    if sid and actor['role']==policy.SUPERVISOR and not member:
+        fail('UNAUTHORIZED_ACTION','Supervisor is not assigned to this session')
 def read_session(db,actor,sid):
-    if not actor['is_active'] or (actor['role']==policy.OPERATOR and not assigned(db,actor,sid)): fail('UNAUTHORIZED_ACTION','Session access denied')
+    if not actor['is_active'] or (actor['role'] in (policy.OPERATOR,policy.SUPERVISOR) and not assigned(db,actor,sid)): fail('UNAUTHORIZED_ACTION','Session access denied')
     return one(db,m.work_session,sid)
 def audit(db,actor,key,action,table,ident,before,after,reason=None):
     add(db,m.audit,actor_id=actor['id'],action=action,entity_type=table.name,entity_id=ident,old_state=jsonable_encoder(before),new_state=jsonable_encoder(after),reason=reason,request_id=str(uuid4()),idempotency_key=key)
@@ -37,7 +41,10 @@ def authorize_replay(db,actor,scope,payload):
     if isinstance(scope,list) and scope[0]=='catalogue_create':
         permit(db,actor,'manage_catalogue'); return
     if scope == 'open_session':
-        permit(db,actor,'open_session'); return
+        permit(db,actor,'open_session')
+        sid=db.scalar(select(m.work_session.c.id).where(m.work_session.c.session_date==payload['session_date'],m.work_session.c.shift_id==payload['shift_id'],m.work_session.c.site_id==payload['site_id']))
+        if sid: read_session(db,actor,sid)
+        return
     action,ident,*rest=scope
     if action in ('allocate','edit_equipment'):
         permit(db,actor,'allocate_equipment',ident); return
@@ -45,6 +52,11 @@ def authorize_replay(db,actor,scope,payload):
         permit(db,actor,'generate',ident); return
     if action in ('generate','close','reopen'):
         permit(db,actor,action if action=='generate' else action+'_session',ident); return
+    if action in ('history_correct','history_recover'):
+        from . import history
+        if action=='history_correct': history.authorize_correction(db,actor,ident,rest[0])
+        else: history.authorize_recovery(db,actor,ident)
+        return
     t=one(db,m.task,ident)
     performer=None
     if action in ('complete','abort','finish'):
@@ -84,13 +96,24 @@ def session_open(db,actor,key,p):
     db.execute(select(func.pg_advisory_xact_lock(3190305)))
     if not db.scalar(select(m.shift.c.id).where(m.shift.c.id==shift['id'],visible_at(m.shift,m.site_shift,site['id']))): fail('INVALID_REQUEST','Shift belongs to another site')
     existing=db.execute(select(m.work_session).where(m.work_session.c.session_date==p['session_date'],m.work_session.c.shift_id==shift['id'],m.work_session.c.site_id==site['id'])).mappings().one_or_none()
-    if existing: return dict(existing)
+    if existing:
+        read_session(db,actor,existing['id'])
+        return dict(existing)
     if shift['id'] not in {x['id'] for x in catalogue_for_site(db,site['id'])['shift']}: fail('INVALID_REQUEST','Use the site-specific shift schedule for new sessions')
     values=dict(session_date=p['session_date'],shift_id=shift['id'],site_id=site['id'],shift_start=shift['start_time'],shift_end=shift['end_time'],prefix=p.get('prefix','A'))
     created=db.execute(pg_insert(m.work_session).values(**values).on_conflict_do_nothing(index_elements=['session_date','shift_id','site_id']).returning(m.work_session)).mappings().one_or_none()
     if created:
-        result=dict(created); audit(db,actor,key,'open_session',m.work_session,result['id'],None,result); return result
-    return dict(db.execute(select(m.work_session).where(m.work_session.c.session_date==p['session_date'],m.work_session.c.shift_id==shift['id'],m.work_session.c.site_id==site['id'])).mappings().one())
+        result=dict(created)
+        audit(db,actor,key,'open_session',m.work_session,result['id'],None,result)
+        # Preserve ability of a supervisor to open and work in a new session.
+        # No self-enrolment into sessions already created by somebody else.
+        if actor['role']==policy.SUPERVISOR:
+            member=add(db,m.assignment,session_id=result['id'],user_id=actor['id'],assigned_by=actor['id'])
+            audit(db,actor,key,'assign_session_creator',m.work_session,result['id'],None,member)
+        return result
+    result=dict(db.execute(select(m.work_session).where(m.work_session.c.session_date==p['session_date'],m.work_session.c.shift_id==shift['id'],m.work_session.c.site_id==site['id'])).mappings().one())
+    read_session(db,actor,result['id'])
+    return result
 def session_transition(db,actor,key,sid,action,reason=None):
     execution_lock(db)
     s=one(db,m.work_session,sid,True); permit(db,actor,action+'_session',sid)

@@ -1,4 +1,4 @@
-# DROP — Phase 3E.1 candidate: flexible workspace and equipment assignment
+# DROP — Phase 3G candidate: task and attempt history
 
 Based on the uploaded merged Phase 3E main commit `fcbc221c9b9c01bc293f1a97a1650f257b841ff5`. Current local backend: 81 passed, 60 PostgreSQL tests skipped. CI target: 141 backend + 42 frontend tests, full frontend typecheck/build. These are acceptance targets, not verified CI results. See `docs/PHASE3E1_REPORT.md`, `docs/TEST_RESULTS.txt`, `CHANGELOG.md`.
 
@@ -74,3 +74,8 @@ Phase 3E itself did not require a new schema migration. Its operation and operat
 
 ### Phase 3F execution
 Choose an available task from the dashboard to open a separate tab, set minutes/seconds and Start. Finish stops measured execution; confirm editable cycles and recorded minutes to commit the permanent ID. Abort requires no typed reason; Retake preserves a completed task ID. Refresh recovers server state. Apply migration 0007 and updated runtime grants before using this backend. Browser alarms depend on browser permissions and background execution policies. See docs/PHASE3F_REPORT.md.
+
+### Phase 3G task history, corrections and recovery
+Open **History** in the header, filter completed/aborted/incomplete/active selections by working date, site, shift, performer, equipment, operation or workspace, and open a task to inspect its attempt history. Corrections update only captured minutes and cycles on valid completed attempts, require reason and expected old values, and preserve original values in the audit. Operators can correct their own attempts directly; assigned supervisors and administrators can correct authorized attempts. Use Active selections and Recover abandoned selection to release or abort abandoned work; confirmed recovery is audited and preserves numbering/previous completed retakes.
+
+**Deployment access change:** supervisors now require explicit `session_assignment` membership for existing sessions (history and legacy session-bound API paths). Newly created sessions assign their supervisor creator automatically, but no self-enrolment into existing sessions. Administrator/deployment owner must provision existing authorized memberships before rollout. No new schema migration; ensure head `0007_execution_finish`, reapply `backend/scripts/runtime_grants.sql` with migration owner, use restricted runtime credentials. See `docs/PHASE3G_REPORT.md` for provisioning example and actual test limits. CI target 162 backend + 60 frontend = 222; full browser and live DB verification remains pending.

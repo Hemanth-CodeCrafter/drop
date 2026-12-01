@@ -31,3 +31,11 @@ REVOKE UPDATE (id, session_id) ON "drop".gripper_allocation FROM drop_runtime;
 GRANT UPDATE (prefix, umi_left, umi_right, trinet, sd_cards) ON "drop".gripper_allocation TO drop_runtime;
 -- Phase 3F: finish timestamp and prepared retake duration, guarded by revision 0007.
 GRANT UPDATE (finished_at, allocated_seconds) ON "drop".task_attempt TO drop_runtime;
+
+-- Phase 3G: append-only measurement correction records.
+REVOKE UPDATE (id, attempt_id, field, old_value, new_value, reason, author_id, created_at) ON "drop".attempt_correction FROM drop_runtime;
+REVOKE UPDATE (session_id, user_id, assigned_by, assigned_at) ON "drop".session_assignment FROM drop_runtime;
+GRANT INSERT ON "drop".attempt_correction TO drop_runtime;
+-- Only session creation may insert its creator assignment through the API.
+-- No endpoint grants arbitrary session memberships, and updates/deletes remain denied.
+GRANT INSERT (session_id, user_id, assigned_by) ON "drop".session_assignment TO drop_runtime;

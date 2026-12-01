@@ -181,7 +181,7 @@ def sessions(db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query
     if site_id: q=q.where(m.work_session.c.site_id==site_id)
     if session_date: q=q.where(m.work_session.c.session_date==session_date)
     if shift_id: q=q.where(m.work_session.c.shift_id==shift_id)
-    if actor['role']=='operator': q=q.where(m.work_session.c.id.in_(select(m.assignment.c.session_id).where(m.assignment.c.user_id==actor['id'])))
+    if actor['role'] in ('operator','supervisor'): q=q.where(m.work_session.c.id.in_(select(m.assignment.c.session_id).where(m.assignment.c.user_id==actor['id'])))
     return [session_response(x) for x in s.rows(db,q.order_by(m.work_session.c.session_date.desc(),m.work_session.c.id).limit(limit).offset(offset))]
 @app.post('/api/v1/sessions')
 def open_session(p:SessionInput,db:DB,actor:Actor,key:Key):
@@ -247,3 +247,34 @@ def abort(aid:UUID,p:Reason,db:DB,actor:Actor,key:Key): return run(db,actor,key,
 def delete(tid:UUID,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'delete',{})
 @app.post('/api/v1/tasks/{tid}/void')
 def void(tid:UUID,p:Reason,db:DB,actor:Actor,key:Key): return run(db,actor,key,tid,'void',p.model_dump())
+
+# Phase 3G: historical access uses explicit session assignment for supervisors.
+from decimal import Decimal
+from . import history as h
+
+class ExpectedMeasurements(Input):
+    cycles:int|None=Field(ge=0,le=2147483647)
+    captured_minutes:Decimal|None=Field(ge=0,le=1000000,decimal_places=3)
+class CorrectionInput(Input):
+    cycles:int=Field(ge=0,le=2147483647)
+    captured_minutes:Decimal=Field(ge=0,le=1000000,decimal_places=3)
+    reason:str=Field(min_length=1,max_length=2000)
+    expected:ExpectedMeasurements
+
+@app.get('/api/v1/history')
+def history(db:DB,actor:Actor,limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0),date_from:date|None=None,date_to:date|None=None,site_id:UUID|None=None,shift_id:UUID|None=None,performer_id:UUID|None=None,environment_id:UUID|None=None,workstation_id:UUID|None=None,operation_id:UUID|None=None,allocation_id:UUID|None=None,status:Literal['all','completed','incomplete','aborted','selected','pending','in_progress','retake_ready','voided','deleted']='completed',search:str|None=Query(None,max_length=200)):
+    if search:
+        try: check_text(search)
+        except ValueError: raise HTTPException(422,'Invalid search text')
+    return h.history_list(db,actor,locals(),limit,offset)
+@app.get('/api/v1/history/tasks/{tid}')
+def history_task(tid:UUID,db:DB,actor:Actor): return h.history_detail(db,actor,tid)
+@app.post('/api/v1/history/tasks/{tid}/attempts/{aid}/correct')
+def correct_attempt(tid:UUID,aid:UUID,p:CorrectionInput,db:DB,actor:Actor,key:Key):
+    data=p.model_dump(); return s.command(db,actor,key,['history_correct',tid,aid],data,lambda:h.correct(db,actor,key,tid,aid,data))
+@app.post('/api/v1/history/tasks/{tid}/recover')
+def recover_task(tid:UUID,p:Leave,db:DB,actor:Actor,key:Key):
+    data=p.model_dump(); return s.command(db,actor,key,['history_recover',tid],data,lambda:h.recover(db,actor,key,tid,data))
+
+@app.get('/api/v1/history/filters')
+def history_filters(db:DB,actor:Actor): return h.filter_options(db,actor)

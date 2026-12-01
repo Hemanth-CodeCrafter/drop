@@ -98,3 +98,9 @@ See `docs/PHASE23_REPORT.md` for approved requirements, API contract, migration,
 - Added operator countdown, separate Finish and Confirm, editable default cycles and rounded captured duration, abort, retake and cross-tab recovery.
 - Added migration 0007, narrow runtime grants and regression tests; earlier migrations unchanged.
 - Local backend: 83 passed, 64 skipped. Strict standalone TS and 11 Node assertions passed; full frontend and PostgreSQL CI pending. Target 200 tests. See docs/PHASE3F_REPORT.md.
+
+## Phase 3G — task and attempt history candidate
+- Baseline: merged Phase 3F `9849e23`, user-confirmed 200-test CI baseline.
+- Added authenticated, role-scoped history list/options/detail with server pagination and effective attempt measures, direct audited measurement corrections, confirmed abandoned-selection recovery.
+- Supervisor session scope now also enforced by older session-bound APIs; new session creator assignment audited. Existing supervisor assignments must be provisioned; no self-enrolment into existing sessions or arbitrary membership API.
+- Existing migration head 0007 unchanged; reapply runtime grants for correction/creator assignment inserts. No files removed, no previous route paths or test names removed. 15 backend and 7 frontend cases added. Local 88 passed, 74 PostgreSQL skipped; standalone TS/API/syntax checks passed; full npm verification blocked. CI target 222. See `docs/PHASE3G_REPORT.md`.
