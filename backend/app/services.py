@@ -249,12 +249,22 @@ def generate_batch(db,actor,key,sid,p):
     p=p|{'operation_id':save_operation(db,actor,key,p,operation_spec(db,p))}
     b=add(db,m.batch,session_id=sid,allocation_id=p['allocation_id'],environment_id=p['environment_id'],workstation_id=p.get('workstation_id'),operation_id=p['operation_id'],requested_by=actor['id'],request_key=key,created_count=len(result.created),skipped_count=len(result.skipped))
     inputs=[(None,n) for n in p.get('materials',[])]+[(r,n) for r,ns in p.get('role_materials',{}).items() for n in ns]
-    for pos,(r,n) in enumerate(inputs,1): db.execute(insert(m.batch_input).values(batch_id=b['id'],position=pos,role_key=r,name_display=n,name_normalized=normalize_name(n)))
-    tasks=[]
+    # Send batch rows together instead of one network round trip per input,
+    # task and material. Explicit UUIDs keep material linkage and response order
+    # independent of PostgreSQL RETURNING order. The original transaction,
+    # locks, constraints, audit event and idempotency record still apply.
+    input_rows=[dict(batch_id=b['id'],position=pos,role_key=r,name_display=n,name_normalized=normalize_name(n)) for pos,(r,n) in enumerate(inputs,1)]
+    if input_rows: db.execute(insert(m.batch_input),input_rows)
+    task_rows=[]; material_rows=[]
     for t in result.created:
-        row=add(db,m.task,session_id=sid,allocation_id=p['allocation_id'],batch_id=b['id'],environment_id=p['environment_id'],workstation_id=p.get('workstation_id'),operation_id=p['operation_id'],title_body=t.title_body.upper(),signature=t.signature,signature_hash=sha256(t.signature.encode()).hexdigest())
-        for pos,(r,n) in enumerate(t.materials,1): db.execute(insert(m.material).values(task_id=row['id'],position=pos,role_key=r,name_display=n,name_normalized=normalize_name(n)))
-        tasks.append(row)
+        tid=uuid4()
+        task_rows.append(dict(id=tid,session_id=sid,allocation_id=p['allocation_id'],batch_id=b['id'],environment_id=p['environment_id'],workstation_id=p.get('workstation_id'),operation_id=p['operation_id'],title_body=t.title_body.upper(),signature=t.signature,signature_hash=sha256(t.signature.encode()).hexdigest()))
+        material_rows.extend(dict(task_id=tid,position=pos,role_key=r,name_display=n,name_normalized=normalize_name(n)) for pos,(r,n) in enumerate(t.materials,1))
+    tasks=[]
+    if task_rows:
+        returned={row['id']:dict(row) for row in db.execute(insert(m.task).returning(m.task),task_rows).mappings()}
+        tasks=[returned[row['id']] for row in task_rows]
+    if material_rows: db.execute(insert(m.material),material_rows)
     audit(db,actor,key,'generate',m.batch,b['id'],None,b)
     return {'batch':b,'tasks':tasks,'skipped':result.skipped,'collapsed_inputs':result.collapsed_inputs}
 def repeat_on_gripper(db,actor,key,source,allocation,p):
@@ -369,11 +379,12 @@ def detail(db,tid,actor=None):
     occupied=next(iter(rows(db,select(m.selection).where(m.selection.c.allocation_id==t['allocation_id']))),None)
     selected=occupied if occupied and occupied['task_id']==tid else None
     owned=selected if actor and selected and selected['actor_id']==actor['id'] else None
+    session_open=one(db,m.work_session,t['session_id'])['status']=='open'
     available=(t['status'] in (w.PENDING,w.INCOMPLETE,w.RETAKE_READY) and not selected
                and (not occupied or (actor is not None and occupied['actor_id']==actor['id']))
-               and one(db,m.work_session,t['session_id'])['status']=='open')
+               and session_open)
     provisional=task_code(allocation['prefix'],allocation['next_task_seq']) if owned and t['task_seq'] is None else None
-    return {**t,'session_open':one(db,m.work_session,t['session_id'])['status']=='open','selection_id':owned['id'] if owned else None,'selected_by_me':bool(owned),'provisional_task_id':provisional,'provisional_title':display_title(t['title_body'],allocation['prefix'],allocation['next_task_seq']) if provisional else None,'available_to_pick':available,'gripper_allocation':allocation,'task_id':task_code(t['task_prefix'],t['task_seq']) if t['task_seq'] else None,'title':display_title(t['title_body'],t['task_prefix'],t['task_seq']),'time_slot':time_slot(t['first_started_at']) if t['first_started_at'] else None,'materials':rows(db,select(m.material).where(m.material.c.task_id==tid).order_by(m.material.c.position)),'attempts':at,'effective_attempt_number':effective.number if effective else None,'server_time':now(db)}
+    return {**t,'session_open':session_open,'selection_id':owned['id'] if owned else None,'selected_by_me':bool(owned),'provisional_task_id':provisional,'provisional_title':display_title(t['title_body'],allocation['prefix'],allocation['next_task_seq']) if provisional else None,'available_to_pick':available,'gripper_allocation':allocation,'task_id':task_code(t['task_prefix'],t['task_seq']) if t['task_seq'] else None,'title':display_title(t['title_body'],t['task_prefix'],t['task_seq']),'time_slot':time_slot(t['first_started_at']) if t['first_started_at'] else None,'materials':rows(db,select(m.material).where(m.material.c.task_id==tid).order_by(m.material.c.position)),'attempts':at,'effective_attempt_number':effective.number if effective else None,'server_time':now(db)}
 def views(at): return [w.AttemptView(a['attempt_number'],a['state'],a['invalid']) for a in at]
 def task_command(db,actor,key,tid,action,p,attempt_id=None):
     execution_lock(db)

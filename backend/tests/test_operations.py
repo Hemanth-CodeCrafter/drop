@@ -28,3 +28,18 @@ def test_invalid_operation_presets(data):
 def test_legacy_generation_payload_unchanged():
     data={'allocation_id':uuid4(),'environment_id':uuid4(),'operation_id':uuid4(),'workstation_id':None,'materials':['Cup'],'role_materials':{}}
     assert generation_payload(Generate(**data))==data
+
+
+def test_default_title_includes_workstation_without_changing_identity():
+    spec=custom_spec({'name':'Sorting','pattern':'group'})
+    result=generate(GenerationRequest(spec,'env','ws','Sorting Table',materials=('Green biscuits','Red biscuits')))
+    task=result.created[0]
+    assert task.title_body=='SORTING GREEN BISCUITS AND RED BISCUITS ON THE SORTING TABLE'
+    assert not generate(GenerationRequest(spec,'env','ws','Sorting Table',materials=('Red biscuits','Green biscuits')),{task.dup_key}).created
+    assert generate(GenerationRequest(spec,'env',None,materials=('Green biscuits','Red biscuits'))).created[0].title_body=='SORTING GREEN BISCUITS AND RED BISCUITS'
+
+
+def test_biscuit_title_template():
+    spec=custom_spec({'name':'Stacking','pattern':'group','title_template':'{operation} THE BISCUITS ON THE {workstation} USING {materials}'})
+    task=generate(GenerationRequest(spec,'env','ws','Sorting Table',materials=('Violet','Gold'))).created[0]
+    assert task.title_body=='STACKING THE BISCUITS ON THE SORTING TABLE USING GOLD AND VIOLET'

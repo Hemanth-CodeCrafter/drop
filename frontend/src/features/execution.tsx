@@ -4,7 +4,7 @@ import {Link,useParams,useSearchParams} from 'react-router-dom';
 import {useAuth} from '../auth/Auth';
 import {Failure,Notice,Panel} from '../components/ui';
 import type {TaskDetail,Gripper} from '../api/types';
-import {clockText,completionValues,elapsedAt,suggestedMinutes,timerSeconds} from './execution-utils';
+import {clockText,completionValues,elapsedAt,suggestedMinutes,timerSeconds,repeatAlarm,shouldAlarm} from './execution-utils';
 // Commands share one in-flight guard; retry same payload with same key after lost response.
 function useExecutionCommand(){
  const [busy,setBusy]=useState(false),[error,setError]=useState<unknown>(null);
@@ -32,13 +32,20 @@ function Execution({tid}:{tid:string}){
  const [tick,setTick]=useState(()=>performance.now());useEffect(()=>{const id=window.setInterval(()=>setTick(performance.now()),200);return()=>clearInterval(id)},[]);
  const elapsed=active?.started_at&&q.data?elapsedAt(active.started_at,q.data.task.server_time,tick-q.data.received,active.finished_at):0;
  const remaining=active?active.allocated_seconds-elapsed:0;
- const audio=useRef<AudioContext|null>(null),alarmed=useRef<string|null>(null);
- function armAudio(){try{audio.current??=new AudioContext();void audio.current.resume().catch(()=>{})}catch{/* visual alert always available */}}
- useEffect(()=>{if(!active||active.finished_at||remaining>0||alarmed.current===active.id)return;alarmed.current=active.id;try{const ctx=audio.current;if(!ctx||ctx.state!=='running'){alarmed.current=null;return;}for(let i=0;i<3;i++){const o=ctx.createOscillator(),g=ctx.createGain();o.frequency.value=880;g.gain.value=.12;o.connect(g);g.connect(ctx.destination);o.start(ctx.currentTime+i*.35);o.stop(ctx.currentTime+i*.35+.2)}}catch{/* browser audio may be unavailable */}},[active,remaining]);
- useEffect(()=>()=>{void audio.current?.close().catch(()=>{})},[]);
+ const audio=useRef<AudioContext|null>(null);const [audioReady,setAudioReady]=useState(false);
+ function armAudio(){try{audio.current??=new AudioContext();const ctx=audio.current;void ctx.resume().then(()=>setAudioReady(ctx.state==='running')).catch(()=>{})}catch{/* visual alert always available */}}
+ const alarming=shouldAlarm(active||null,remaining);
+ useEffect(()=>{const ctx=audio.current;if(!alarming||!audioReady||!ctx)return;
+  let current:OscillatorNode|null=null;
+  const stop=()=>{if(current){try{current.stop()}catch{}current.disconnect();current=null}};
+  const beep=()=>{if(ctx.state!=='running')return;stop();try{const o=ctx.createOscillator(),g=ctx.createGain();current=o;o.frequency.value=880;g.gain.value=.12;o.connect(g);g.connect(ctx.destination);o.onended=()=>{o.disconnect();g.disconnect();if(current===o)current=null};o.start();o.stop(ctx.currentTime+.2)}catch{/* visual alert remains */}};
+  const cancel=repeatAlarm(beep,(fn,ms)=>window.setInterval(fn,ms),id=>window.clearInterval(id));
+  return()=>{cancel();stop()};
+ },[alarming,audioReady,active?.id]);
+ useEffect(()=>()=>{const ctx=audio.current;audio.current=null;void ctx?.close().catch(()=>{})},[]);
  const seeded=useRef<string|null>(null);useEffect(()=>{if(last?.state==='not_started'&&seeded.current!==last.id){seeded.current=last.id;setMinutes(String(Math.floor(last.allocated_seconds/60)));setSeconds(String(last.allocated_seconds%60).padStart(2,'0'))}if(active?.finished_at&&seeded.current!==`finish:${active.id}`){seeded.current=`finish:${active.id}`;setCycles('8');setRecorded(String(suggestedMinutes(active.allocated_seconds)))}},[last,active]);
  const previousSelection=useRef<string|null>(null);useEffect(()=>{if(selection)previousSelection.current=selection;else if(t&&previousSelection.current){setNotice(old=>old||'This selection is no longer active. It may have been aborted or completed in another tab.');previousSelection.current=null}},[selection,t]);
- async function refresh(result:TaskDetail){await cache.cancelQueries({queryKey:[scope,'task',tid]});if(result.selected_by_me&&result.selection_id){pinned.current=result.selection_id;setStale(false)}cache.setQueryData([scope,'task',tid],{task:result,received:performance.now()});if(result.notice)setNotice(result.notice.message);else if(result.status==='completed'&&!result.selected_by_me)setNotice('Completed result saved.');try{localStorage.setItem(`drop.execution.${scope}`,crypto.randomUUID())}catch{}await cache.invalidateQueries({queryKey:[scope]})}
+ async function refresh(result:TaskDetail){await cache.cancelQueries({queryKey:[scope,'task',tid]});if(result.selected_by_me&&result.selection_id){pinned.current=result.selection_id;setStale(false)}cache.setQueryData([scope,'task',tid],{task:result,received:performance.now()});if(result.notice)setNotice(result.notice.message);else if(result.status==='completed'&&!result.selected_by_me)setNotice('Completed result saved.');try{localStorage.setItem(`drop.execution.${scope}`,crypto.randomUUID())}catch{}void cache.invalidateQueries({queryKey:[scope],predicate:q=>!(q.queryKey[1]==='task'&&q.queryKey[2]===tid)})}
  useEffect(()=>{const onStorage=(e:StorageEvent)=>{if(e.key===`drop.execution.${scope}`)void cache.invalidateQueries({queryKey:[scope]})};window.addEventListener('storage',onStorage);return()=>window.removeEventListener('storage',onStorage)},[scope,cache]);
  const auto=useRef(false);useEffect(()=>{if(!t||auto.current||params.get('pick')!=='1')return;auto.current=true;setParams({}, {replace:true});if(t.available_to_pick)void cmd.run(`pick:${tid}`,async key=>refresh(await api!.pickTask(tid,key)))},[t,params]);
  const duration=timerSeconds(minutes,seconds),values=completionValues(cycles,recorded);
