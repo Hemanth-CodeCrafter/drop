@@ -273,6 +273,16 @@ def test_runtime_privilege_allowlist(pg,setup):
             with db.begin_nested(): db.execute(text('DELETE FROM "drop".audit_event WHERE false'))
         assert getattr(err.value.orig,'sqlstate',None)=='42501'
         db.execute(text('RESET ROLE'))
+        from app import pilot
+        for statement in Path('scripts/local_pilot_grants.sql').read_text().split(';'):
+            if statement.strip(): db.exec_driver_sql(statement)
+        db.execute(text('SET LOCAL ROLE drop_runtime'))
+        assert not db.scalar(text("SELECT has_table_privilege('\"drop\".app_user','INSERT')"))
+        profile=pilot.register(db,'Restricted pilot '+uuid4().hex)
+        assert profile['role']=='operator'
+        assert pilot.is_profile(s.one(db,m.user,profile['id']))
+        db.execute(text('RESET ROLE'))
+        db.exec_driver_sql(Path('scripts/disable_local_pilot.sql').read_text())
         db.execute(text('DROP OWNED BY drop_runtime'))
         db.execute(text('DROP ROLE drop_runtime'))
 
@@ -1438,3 +1448,55 @@ def test_bulk_generation_preserves_order_and_material_links(pg,setup):
     assert replay==result
     duplicate=gen(pg,actor,sid,p,'phase3i-bulk-generation-duplicate')
     assert duplicate['tasks']==[] and len(duplicate['skipped'])==3
+
+
+def test_local_pilot_registration_enrollment_and_isolation(pg,setup,monkeypatch,signed_tokens):
+    from app import main as api, pilot
+    from tests.test_local_pilot import request, LOCAL
+    a,b,sid,p=setup
+    monkeypatch.setenv('DROP_LOCAL_PILOT','1')
+    monkeypatch.setattr(api,'engine',lambda:pg)
+    from pathlib import Path
+    with pg.begin() as db:
+        # Function creation and PUBLIC revocation. The test uses the fixture owner;
+        # the separate runtime allow-list test checks actual restricted execution.
+        for statement in Path('scripts/local_pilot_grants.sql').read_text().split(';')[:2]:
+            db.exec_driver_sql(statement)
+    name='Local pilot '+uuid4().hex
+    response=request('POST','/api/v1/pilot/operators',LOCAL,json={'name':name})
+    assert response.status_code==200,response.text
+    profile=response.json(); ident=UUID(profile['id'])
+    assert profile['role']=='operator'
+    assert request('POST','/api/v1/pilot/operators',LOCAL,json={'name':'  '+name.upper()+'  '}).json()['id']==str(ident)
+    assert str(ident) in [u['id'] for u in request('GET','/api/v1/pilot/operators',LOCAL).json()]
+    assert str(a['id']) not in [u['id'] for u in request('GET','/api/v1/pilot/operators',LOCAL).json()]
+    h=LOCAL|{'Authorization':f'Bearer pilot:{ident}'}
+    assert request('GET','/api/v1/me',h).json()['user']['id']==str(ident)
+    assert request('GET','/api/v1/me',LOCAL|{'Authorization':f'Bearer pilot:{a["id"]}'}).status_code==403
+    assert request('GET','/api/v1/me',LOCAL|{'Authorization':'Bearer '+signed_tokens(sub=str(pilot.marker(ident)))}).status_code==403
+    with pg.begin() as db:
+        existing=s.one(db,m.work_session,sid)
+    payload={k:str(existing[k]) for k in ('site_id','shift_id','session_date')}
+    # Join an existing open session without an administrative assignment.
+    path='/api/v1/sessions'; key=uuid4().hex
+    assert request('GET',f'/api/v1/sessions/{sid}/grippers',h).status_code==403
+    for k in (key,key,uuid4().hex):
+        r=request('POST',path,h|{'Idempotency-Key':k},json=payload)
+        assert r.status_code==200,r.text
+        assert r.json()['id']==str(sid)
+    assert request('GET',f'/api/v1/sessions/{sid}/grippers',h).status_code==200
+    with pg.begin() as db:
+        assert db.scalar(select(func.count()).select_from(m.assignment).where(m.assignment.c.session_id==sid,m.assignment.c.user_id==ident))==1
+        assert db.scalar(select(func.count()).select_from(m.audit).where(m.audit.c.actor_id==ident,m.audit.c.action=='local_self_enrollment'))==1
+    # Create a new session; close remains privileged.
+    r=request('POST',path,h|{'Idempotency-Key':uuid4().hex},json=payload|{'session_date':'2026-12-29'})
+    assert r.status_code==200,r.text
+    created=r.json()['id']
+    assert request('POST',f'/api/v1/sessions/{created}/close',h|{'Idempotency-Key':uuid4().hex}).status_code==403
+    # Normal authenticated operators still cannot self-enrol.
+    with pg.begin() as db:
+        normal=s.add(db,m.user,auth_user_id=uuid4(),operator_code=uuid4().hex,display_name='Normal operator',role='operator')
+    regular=LOCAL|{'Authorization':'Bearer '+signed_tokens(sub=str(normal['auth_user_id'])),'Idempotency-Key':uuid4().hex}
+    assert request('POST',path,regular,json=payload).status_code==403
+    monkeypatch.delenv('DROP_LOCAL_PILOT')
+    assert request('GET','/api/v1/me',h).status_code==404

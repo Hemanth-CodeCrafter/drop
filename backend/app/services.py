@@ -26,6 +26,8 @@ def add(db,table,**values): return dict(db.execute(insert(table).values(**values
 def change(db,table,ident,**values): return dict(db.execute(update(table).where(table.c.id==ident).values(**values).returning(table)).mappings().one())
 def assigned(db,actor,sid): return db.scalar(select(m.assignment.c.user_id).where(m.assignment.c.user_id==actor['id'],m.assignment.c.session_id==sid)) is not None
 def permit(db,actor,action,sid=None,performer=None):
+    # Only the loopback API identity dependency can set this internal capability.
+    if actor.get('_local_pilot') and actor['role']==policy.OPERATOR and actor['is_active'] and action in ('open_session','manage_catalogue') and sid is None: return
     member=assigned(db,actor,sid) if sid else False
     policy.authorize(action,actor['role'],is_active=actor['is_active'],assigned_to_session=member,is_attempt_performer=performer==actor['id'])
     # Phase 3G: older command paths must not bypass supervisor history/recovery scope.
@@ -78,7 +80,7 @@ def command(db,actor,key,scope,payload,fn):
     existing=db.execute(select(m.idempotency).where(m.idempotency.c.user_id==actor['id'],m.idempotency.c.key==key)).mappings().one_or_none()
     if existing:
         if existing['request_hash']!=digest: fail('IDEMPOTENCY_CONFLICT','Key already used for another request')
-        authorize_replay(db,current,scope,payload)
+        authorize_replay(db,current | ({'_local_pilot':True} if actor.get('_local_pilot') else {}),scope,payload)
         if isinstance(scope,list) and scope[0]=='pick':
             active=selection_for_actor(db,current['id'])
             if not active or str(active['id'])!=existing['response_json'].get('selection_id'):
@@ -97,6 +99,7 @@ def session_open(db,actor,key,p):
     if not db.scalar(select(m.shift.c.id).where(m.shift.c.id==shift['id'],visible_at(m.shift,m.site_shift,site['id']))): fail('INVALID_REQUEST','Shift belongs to another site')
     existing=db.execute(select(m.work_session).where(m.work_session.c.session_date==p['session_date'],m.work_session.c.shift_id==shift['id'],m.work_session.c.site_id==site['id'])).mappings().one_or_none()
     if existing:
+        enroll_local(db,actor,key,existing)
         read_session(db,actor,existing['id'])
         return dict(existing)
     if shift['id'] not in {x['id'] for x in catalogue_for_site(db,site['id'])['shift']}: fail('INVALID_REQUEST','Use the site-specific shift schedule for new sessions')
@@ -110,10 +113,17 @@ def session_open(db,actor,key,p):
         if actor['role']==policy.SUPERVISOR:
             member=add(db,m.assignment,session_id=result['id'],user_id=actor['id'],assigned_by=actor['id'])
             audit(db,actor,key,'assign_session_creator',m.work_session,result['id'],None,member)
+        enroll_local(db,actor,key,result)
         return result
     result=dict(db.execute(select(m.work_session).where(m.work_session.c.session_date==p['session_date'],m.work_session.c.shift_id==shift['id'],m.work_session.c.site_id==site['id'])).mappings().one())
+    enroll_local(db,actor,key,result)
     read_session(db,actor,result['id'])
     return result
+def enroll_local(db,actor,key,session):
+    if not actor.get('_local_pilot'): return
+    if session['status']!='open': fail('SESSION_CLOSED','Session is closed; choose another shift or date')
+    member=db.execute(pg_insert(m.assignment).values(session_id=session['id'],user_id=actor['id'],assigned_by=actor['id']).on_conflict_do_nothing(index_elements=['session_id','user_id']).returning(m.assignment)).mappings().one_or_none()
+    if member: audit(db,actor,key,'local_self_enrollment',m.work_session,session['id'],None,dict(member))
 def session_transition(db,actor,key,sid,action,reason=None):
     execution_lock(db)
     s=one(db,m.work_session,sid,True); permit(db,actor,action+'_session',sid)

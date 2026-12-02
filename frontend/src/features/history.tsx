@@ -10,7 +10,7 @@ const filterFields=[['site_id','site','Site'],['shift_id','shift','Shift'],['per
 const statuses:HistoryStatus[]=['completed','all','incomplete','aborted','selected','pending','in_progress','retake_ready','voided','deleted'];
 const time=(value:string|null|undefined)=>value?new Date(value).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'—';
 export function HistoryPage(){
- const {api,session}=useAuth(),scope=session!.user.id;
+ const {api,actorId}=useAuth(),scope=actorId!;
  const [filters,setFilters]=useState<HistoryFilters>({status:'completed'}),[offset,setOffset]=useState(0);
  const opts=useQuery({queryKey:[scope,'history-filters'],queryFn:({signal})=>api!.historyFilters(signal)});
  const q=useQuery({queryKey:[scope,'history',filters,offset],queryFn:({signal})=>api!.history(filters,offset,signal)});
@@ -30,7 +30,7 @@ function CorrectionForm({attempt,submit,busy}:{attempt:HistoryAttempt;submit:(bo
 }
 export function HistoryTaskPage(){const {tid}=useParams();return tid?<HistoryDetailPage key={tid} tid={tid}/>:<Notice>Task not found.</Notice>}
 function HistoryDetailPage({tid}:{tid:string}){
- const {api,session}=useAuth(),scope=session!.user.id,cache=useQueryClient(),cmd=useHistoryCommand();
+ const {api,actorId}=useAuth(),scope=actorId!,cache=useQueryClient(),cmd=useHistoryCommand();
  const [editing,setEditing]=useState<string|null>(null),[notice,setNotice]=useState('');
  const q=useQuery({queryKey:[scope,'history-task',tid],queryFn:({signal})=>api!.historyTask(tid,signal)});
  async function refresh(){await cache.invalidateQueries({queryKey:[scope]})}

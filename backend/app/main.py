@@ -5,7 +5,7 @@ from uuid import UUID
 from datetime import date, time
 from typing import Annotated, Literal
 import jwt
-from fastapi import FastAPI, Depends, Header, HTTPException, Query
+from fastapi import FastAPI, Depends, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import JSONResponse
@@ -15,11 +15,12 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError
 from . import models as m, services as s, dashboard as d
 from .domain.errors import DomainError
+from . import pilot
 
 app=FastAPI(title='DROP',version='0.2.3')
 origins=[x.strip() for x in os.getenv('DROP_CORS_ORIGINS','').split(',') if x.strip()]
 if '*' in origins: raise RuntimeError('Wildcard CORS is not allowed')
-if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','DELETE'],allow_headers=['Authorization','Content-Type','Idempotency-Key'])
+if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','DELETE'],allow_headers=['Authorization','Content-Type','Idempotency-Key','X-DROP-Pilot'])
 @lru_cache
 def engine(): return create_engine(os.environ['DATABASE_URL'],pool_pre_ping=True)
 bearer=HTTPBearer(auto_error=False)
@@ -41,15 +42,20 @@ def token_subject(credentials):
         return UUID(claims['sub'])
     except jwt.PyJWKClientConnectionError: raise HTTPException(503,'Authentication key service unavailable')
     except (jwt.PyJWTError,ValueError,TypeError): raise HTTPException(401,'Invalid or expired token')
-def authenticated_subject(credentials:Annotated[HTTPAuthorizationCredentials|None,Depends(bearer)]):
+def authenticated_subject(request:Request,credentials:Annotated[HTTPAuthorizationCredentials|None,Depends(bearer)]):
+    if credentials and credentials.credentials.startswith('pilot:'):
+        pilot.require_local(request)
+        try: return ('pilot',UUID(credentials.credentials[6:]))
+        except ValueError: raise HTTPException(401,'Invalid pilot profile')
     return token_subject(credentials)
-def database(sub:Annotated[UUID,Depends(authenticated_subject)]):
+def database(sub:Annotated[UUID|tuple,Depends(authenticated_subject)]):
     with engine().begin() as conn: yield conn
 DB=Annotated[object,Depends(database,scope="function")]
-def identity(sub:Annotated[UUID,Depends(authenticated_subject)], db:DB):
-    actor=db.execute(select(m.user).where(m.user.c.auth_user_id==sub)).mappings().one_or_none()
-    if not actor or not actor['is_active']: raise HTTPException(403,'Inactive or unknown DROP user')
-    return dict(actor)
+def identity(sub:Annotated[UUID|tuple,Depends(authenticated_subject)], db:DB):
+    local=isinstance(sub,tuple)
+    actor=db.execute(select(m.user).where(m.user.c.id==sub[1] if local else m.user.c.auth_user_id==sub)).mappings().one_or_none()
+    if not actor or not actor['is_active'] or pilot.is_profile(actor)!=local: raise HTTPException(403,'Inactive or unknown DROP user')
+    return dict(actor) | ({'_local_pilot':True} if local else {})
 Actor=Annotated[dict,Depends(identity)]
 Key=Annotated[str,Header(alias='Idempotency-Key',min_length=1,max_length=128)]
 def check_text(value):
@@ -80,6 +86,8 @@ class Generate(Input):
     materials:list[Name]=Field(default_factory=list,max_length=30)
     role_materials:dict[Name,Annotated[list[Name],Field(max_length=30)]]=Field(default_factory=dict,max_length=30)
 class SiteInput(Input):
+    name:Name
+class PilotOperatorInput(Input):
     name:Name
 class EnvironmentInput(SiteInput):
     site_id:UUID
@@ -151,9 +159,21 @@ def integrity_error(req,exc):
     return JSONResponse(status_code=409,content={'code':code,'message':'Database integrity conflict'})
 @app.get('/health')
 def health(): return {'status':'ok'}
+def pilot_access(request:Request):
+    pilot.require_local(request)
+    if request.headers.get('x-drop-pilot')!='1': raise HTTPException(403,'Pilot request header required')
+def pilot_database(_:Annotated[None,Depends(pilot_access)]):
+    with engine().begin() as conn: yield conn
+PilotDB=Annotated[object,Depends(pilot_database,scope="function")]
+@app.get('/api/v1/pilot/operators')
+def pilot_operators(db:PilotDB):
+    return [pilot.public_profile(row) for row in pilot.profiles(db) if row['is_active']]
+@app.post('/api/v1/pilot/operators')
+def pilot_register(p:PilotOperatorInput,db:PilotDB):
+    return pilot.register(db,p.name)
 @app.get('/api/v1/me')
 def me(db:DB,actor:Actor):
-    return {'user':actor,'active_selection':s.selection_for_actor(db,actor['id']),'running_attempt':next(iter(s.rows(db,select(m.attempt).where(m.attempt.c.performer_id==actor['id'],m.attempt.c.state=='in_progress'))),None),'server_time':s.now(db)}
+    return {'user':{k:v for k,v in actor.items() if k!='_local_pilot'},'active_selection':s.selection_for_actor(db,actor['id']),'running_attempt':next(iter(s.rows(db,select(m.attempt).where(m.attempt.c.performer_id==actor['id'],m.attempt.c.state=='in_progress'))),None),'server_time':s.now(db)}
 @app.get('/api/v1/catalogue')
 def catalogue(db:DB,actor:Actor):
     return {t.name:s.rows(db,select(t).where(t.c.active)) for t in [m.site,m.shift,m.environment,m.workstation,m.operation]} | {'operation_roles':s.rows(db,select(m.role))}
