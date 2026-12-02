@@ -227,3 +227,13 @@ Vitest: blocked (not installed). Vite production build: blocked at TypeScript.
 Integrated browser journeys: NOT EXECUTED (no PostgreSQL and no built frontend).
 Expected new CI target: 162 backend + 60 Vitest + six browser journeys; 228 total.
 No production source, prior migrations, existing tests or previous CI workflows modified.
+
+===== Phase 3I-C — local verification =====
+Baseline: supplied Phase 3I-B complete archive, user reported 252 CI tests passing.
+Local backend pytest: 101 passed, 76 skipped (no PostgreSQL test database), exit 0.
+Strict standalone TypeScript check of tracker export and equipment utilities: passed.
+TypeScript transpile syntax checks: 7 changed/added TS/TSX source/test files, 0 errors.
+Standalone Node assertions: 13 new utility scenarios passed using a temporary assertion harness (not Vitest).
+Offline npm dependency install failed (ENOTCACHED, @supabase/supabase-js not cached); full typecheck/build/Vitest not executed.
+Browser Python syntax passed; 6 existing E2E journeys collected, two extended. Integrated browser tests not executed here.
+Expected CI: 177 backend + 82 frontend + 6 browser = 265. No backend, DB schema, permissions or authentication changes. No Google Sheets writes or live paste verification.

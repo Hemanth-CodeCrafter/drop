@@ -121,3 +121,10 @@ See `docs/PHASE23_REPORT.md` for approved requirements, API contract, migration,
 - Separate pilot profiles, narrow optional provisioning function and explicit opt-in; normal JWT mode retained.
 - Remember site/shift and selected operator; reuse existing equipment setup and suggestions.
 - Added local transport, authorization, registration and enrollment regression coverage.
+
+## Phase 3I-C — manual tracker copy and equipment recall (candidate)
+- History selection and preview of 13-column UMI tracker TSV for one session, effective completed attempts and recorded device snapshots only.
+- Browser-local advisory copied-task markers; explicit confirmation before repeating a copy. Manual paste remains operator-controlled.
+- Optional per-operator/site physical equipment recall without historical prefix/counter reuse.
+- 13 additional frontend unit cases and two extended browser journeys. No migrations, backend policy changes or automatic Google writes.
+- See `docs/PHASE3I_C_REPORT.md` for mapping, limitations, rollout and verification.

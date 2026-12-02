@@ -6,3 +6,11 @@ export function equipmentInput(prefix:string,left:string,right:string,trinet:str
 
 export function equipmentSnapshot(e:Gripper):EquipmentSnapshot{return {prefix:e.prefix,umi_left:e.umi_left,umi_right:e.umi_right,trinet:e.trinet,sd_cards:e.sd_cards}}
 export function configurationFields(e:EquipmentConfiguration){return {left:e.umi_left??'',right:e.umi_right??'',trinet:e.trinet??'',cards:(e.sd_cards??[]).join(', ')}}
+
+// Browser-local convenience, scoped to the selected operator and site. Never store a
+// prefix, allocation ID or counter: the next session requires explicit confirmation.
+export function rememberedEquipmentKey(actor:string,site:string){return `drop.equipment.v1.${actor}.${site}`}
+export function encodeRememberedEquipment(e:EquipmentConfiguration):string{return JSON.stringify({umi_left:e.umi_left,umi_right:e.umi_right,trinet:e.trinet,sd_cards:e.sd_cards})}
+export function decodeRememberedEquipment(raw:string|null):EquipmentConfiguration|null{
+ try{const e=JSON.parse(raw??'null');if(!e||typeof e.umi_left!=='string'||!e.umi_left.trim()||e.umi_left.length>200||typeof e.umi_right!=='string'||!e.umi_right.trim()||e.umi_right.length>200||!(e.trinet===null||typeof e.trinet==='string'&&e.trinet.length<=200)||!(e.sd_cards===null||Array.isArray(e.sd_cards)&&e.sd_cards.every((x:unknown)=>typeof x==='string'&&x.length<=200)))return null;return {umi_left:e.umi_left,umi_right:e.umi_right,trinet:e.trinet,sd_cards:e.sd_cards};}catch{return null}
+}

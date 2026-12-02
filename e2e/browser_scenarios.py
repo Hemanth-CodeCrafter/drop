@@ -352,6 +352,7 @@ def test_dynamic_generation_and_equipment(browser, world):
         page.get_by_text('Register new equipment', exact=True).click()
         for field, value in [('left','81'),('right','82'),('trinet','183'),('cards','61, E9'),('prefix','C')]:
             page.locator('#' + field).fill(value)
+        page.get_by_label('Remember physical equipment on this browser for this site').check()
         page.get_by_role('button', name='Save equipment', exact=True).click()
         expect(page.get_by_text('Equipment saved.', exact=True)).to_be_visible()
         new = request(user, 'GET', f'/sessions/{world.sid}/grippers')
@@ -387,6 +388,17 @@ def test_dynamic_generation_and_equipment(browser, world):
         catalogue=request(user,'GET',f'/sites/{world.site["id"]}/catalogue')
         assert len([e for e in catalogue['environment'] if e['name']=='Kitchen E2E'])==1
         assert len([w for w in catalogue['workstation'] if w['name']=='Counter E2E'])==1
+        # Recall after reload: only physical identifiers are copied, never prefix/counter.
+        page.reload(); workspace(page,world)
+        page.get_by_text('Register new equipment', exact=True).click()
+        page.get_by_role('button',name='Use my last saved equipment',exact=True).click()
+        expect(page.locator('#left')).to_have_value('81')
+        expect(page.locator('#right')).to_have_value('82')
+        expect(page.locator('#trinet')).to_have_value('183')
+        expect(page.locator('#cards')).to_have_value('61, E9')
+        expect(page.locator('#prefix')).to_have_value('')
+        page.get_by_role('button',name='Forget saved equipment',exact=True).click()
+        expect(page.get_by_role('button',name='Use my last saved equipment',exact=True)).to_have_count(0)
 
 
 def test_finish_confirm_refresh_and_retake(browser, world):
@@ -512,6 +524,27 @@ def test_history_corrections_and_supervisor_recovery(browser, world):
         a=detail['attempts'][0]; assert a['cycles']==9 and float(a['captured_minutes'])==3.5 and len(a['corrections'])==2
         assert a['started_at']==old['attempts'][0]['started_at'] and a['ended_at']==old['attempts'][0]['ended_at']
         assert detail['task_id']=='A-01'
+        # Export the corrected effective result, not the aborted retake or current allocation.
+        dash.get_by_role('link',name='← Task history',exact=True).click()
+        dash.get_by_role('checkbox',name='Select A-01 for tracker copy',exact=True).check()
+        dash.get_by_role('button',name='Prepare tracker copy',exact=True).click()
+        expect(dash.get_by_role('heading',name=re.compile('1 row ready'))).to_be_visible()
+        dash.get_by_text('Manual copy / TSV text',exact=True).click()
+        cells=[DAY.strftime('%d/%m/%Y'),'A-01',detail['time_slot'],operator['display_name'],
+               detail['environment_name'],detail['title_body'],detail['materials'][0]['name_display'],
+               '3.5','9','31','32','21, E4','113']
+        expected_tsv='\t'.join(cells)
+        expect(dash.get_by_label('Tracker TSV text')).to_have_value(expected_tsv)
+        context.grant_permissions(['clipboard-read','clipboard-write'],origin=FRONTEND)
+        dash.bring_to_front()
+        dash.get_by_role('button',name='Copy 1 row to clipboard',exact=True).click()
+        expect(dash.get_by_text(re.compile('Copied to clipboard. Paste once'))).to_be_visible()
+        assert dash.evaluate('navigator.clipboard.readText()')==expected_tsv
+        expect(dash.get_by_role('button',name='Copy 1 row to clipboard',exact=True)).to_be_disabled()
+        # Successful clipboard writes are marked locally, never as confirmed pastes.
+        dash.reload()
+        expect(dash.get_by_text('Copied before on this browser — paste not verified.',exact=True)).to_be_visible()
+        expect(dash.get_by_role('button',name='Select not previously copied on page',exact=True)).to_be_disabled()
         request(other,'POST',f'/history/tasks/{tid}/attempts/{a["id"]}/correct',
             {'cycles':10,'captured_minutes':4,'reason':'Forbidden edit','expected':{'cycles':9,'captured_minutes':3.5}},expected=403)
         request(world.users['outsider'],'GET',f'/history/tasks/{tid}',expected=403)
