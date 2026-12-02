@@ -79,7 +79,7 @@ def abort(task: str, attempt_state: str, attempts: list[AttemptView], reason: st
 
 
 def delete(task: str) -> str:
-    _need(task == PENDING, "Only pending tasks can be deleted")
+    _need(task in (PENDING, INCOMPLETE), "Only uncompleted available tasks can be deleted")
     return DELETED
 
 

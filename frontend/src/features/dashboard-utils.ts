@@ -14,3 +14,10 @@ export function encodeRememberedEquipment(e:EquipmentConfiguration):string{retur
 export function decodeRememberedEquipment(raw:string|null):EquipmentConfiguration|null{
  try{const e=JSON.parse(raw??'null');if(!e||typeof e.umi_left!=='string'||!e.umi_left.trim()||e.umi_left.length>200||typeof e.umi_right!=='string'||!e.umi_right.trim()||e.umi_right.length>200||!(e.trinet===null||typeof e.trinet==='string'&&e.trinet.length<=200)||!(e.sd_cards===null||Array.isArray(e.sd_cards)&&e.sd_cards.every((x:unknown)=>typeof x==='string'&&x.length<=200)))return null;return {umi_left:e.umi_left,umi_right:e.umi_right,trinet:e.trinet,sd_cards:e.sd_cards};}catch{return null}
 }
+
+// Empty is the server default. Do not coerce fractions, negative numbers or scientific notation.
+export function startingTaskNumber(raw:string):number|undefined {
+ const v=raw.trim();if(!v)return undefined;
+ if(!/^\d+$/.test(v)||!Number.isSafeInteger(Number(v))||Number(v)<1||Number(v)>999999)throw new Error('Starting task number must be a whole number from 1 to 999999');
+ return Number(v);
+}

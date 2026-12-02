@@ -106,7 +106,9 @@ def test_generation_and_retry(pg,setup):
 def test_concurrent_generation(pg,setup):
     a,b,sid,p=setup
     x,y=race(lambda:gen(pg,a,sid,p,'g'),lambda:gen(pg,b,sid,p,'g'))
-    assert sorted([len(x['tasks']),len(y['tasks'])])==[0,2]
+    assert sorted([len(x['tasks']),len(y['tasks'])])==[2,2]
+    assert len(gen(pg,a,sid,p,'again')['skipped'])==2
+    assert len(gen(pg,b,sid,p,'again')['skipped'])==2
 def test_start_and_retake(pg,setup):
     a,b,sid,p=setup
     from uuid import UUID
@@ -884,8 +886,9 @@ def test_dynamic_concurrent_presets_do_not_duplicate(pg,setup):
     other=p|{'custom_operation':{'name':' PACKING ','pattern':'single','title_template':'{operation} THE {materials}'}}
     results=race(lambda:gen(pg,a,sid,p,'race-a'),lambda:gen(pg,b,sid,other,'race-b'))
     assert all(isinstance(r,dict) for r in results)
-    assert sum(len(r['tasks']) for r in results)==1
-    assert sum(len(r['skipped']) for r in results)==1
+    assert sum(len(r['tasks']) for r in results)==2
+    assert sum(len(r['skipped']) for r in results)==0
+    assert len(gen(pg,a,sid,other,'race-again')['skipped'])==1
 
 
 def test_dynamic_repeat_cannot_bypass_name_duplicate(pg,setup):
@@ -1500,3 +1503,22 @@ def test_local_pilot_registration_enrollment_and_isolation(pg,setup,monkeypatch,
     assert request('POST',path,regular,json=payload).status_code==403
     monkeypatch.delenv('DROP_LOCAL_PILOT')
     assert request('GET','/api/v1/me',h).status_code==404
+
+
+def test_handover_start_number_and_bulk_delete(pg,setup):
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        allocation=s.create_allocation(db,a,'handover',sid,dict(prefix='B',umi_left='3',umi_right='4',starting_task_number=25))
+    assert allocation['next_task_seq']==25
+    req=p|{'allocation_id':allocation['id']}
+    tasks=gen(pg,a,sid,req,'handover-generation')['tasks']
+    ids=[UUID(t['id']) for t in tasks]
+    started=cmd(pg,a,ids[0],'start',{'allocated_seconds':60},'handover-start')
+    assert started['provisional_task_id']=='B-25'
+    cmd(pg,a,ids[0],'abort',{'reason':'test'},'handover-abort',UUID(started['attempts'][0]['id']))
+    with pg.begin() as db:
+        result=s.delete_tasks(db,a,'handover-delete',sid,ids)
+        assert result['deleted_count']==2
+        assert s.one(db,m.allocation,allocation['id'])['next_task_seq']==25
+        assert db.scalar(select(func.count()).select_from(m.attempt).where(m.attempt.c.task_id==ids[0]))==1
+    assert len(gen(pg,a,sid,req,'handover-regenerate')['tasks'])==2
