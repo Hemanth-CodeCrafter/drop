@@ -7,3 +7,9 @@ export function validateConfig(env:Record<string,string|undefined>){
  else if(!key.startsWith('sb_publishable_'))return null;
  return {api:a.origin,supabase:s.origin,key};}catch{return null}
 }
+
+// Explicit local mode; refuse remote origins and never fall back to an unauthenticated remote API.
+export function validatePilotConfig(env:Record<string,string|undefined>,origin:string){
+ if(env.VITE_DROP_LOCAL_PILOT!=='1'||origin!=='http://127.0.0.1:5173'||env.VITE_API_URL!=='http://127.0.0.1:8000')return null;
+ return {api:env.VITE_API_URL};
+}

@@ -16,7 +16,7 @@ function readTimer(key:string){try{const n=Number(localStorage.getItem(key));ret
 function saveTimer(key:string,n:number){try{localStorage.setItem(key,String(n))}catch{/* preferences optional */}}
 export function TaskPage(){const {tid}=useParams();return tid?<Execution key={tid} tid={tid}/>:<Notice>Task not found.</Notice>}
 function Execution({tid}:{tid:string}){
- const {api,session}=useAuth(),cache=useQueryClient(),scope=session!.user.id;
+ const {api,actorId}=useAuth(),cache=useQueryClient(),scope=actorId!;
  const [params,setParams]=useSearchParams();const [notice,setNotice]=useState('');const cmd=useExecutionCommand();
  const timerKey=`drop.timer.${scope}`;const [initial]=useState(()=>readTimer(timerKey));
  const [minutes,setMinutes]=useState(String(Math.floor(initial/60))),[seconds,setSeconds]=useState(String(initial%60).padStart(2,'0'));

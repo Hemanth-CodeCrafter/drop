@@ -115,3 +115,9 @@ See `docs/PHASE23_REPORT.md` for approved requirements, API contract, migration,
 - Batched generation inserts and fewer redundant execution refreshes/reads.
 - Added regression tests; updated existing browser title expectations without removing scenarios.
 - Authentication, migration head, runtime grants and CI workflows unchanged. See `docs/PHASE3I_A_REPORT.md` for limitations and verification status.
+
+## Phase 3I-B (candidate)
+- Optional loopback-only trusted local pilot, operator roster and automatic session enrollment.
+- Separate pilot profiles, narrow optional provisioning function and explicit opt-in; normal JWT mode retained.
+- Remember site/shift and selected operator; reuse existing equipment setup and suggestions.
+- Added local transport, authorization, registration and enrollment regression coverage.
