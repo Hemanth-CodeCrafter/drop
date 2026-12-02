@@ -361,6 +361,7 @@ def test_dynamic_generation_and_equipment(browser, world):
         page.locator('#gen-env').fill('Kitchen E2E')
         page.locator('#gen-station').fill('Counter E2E')
         preview(page, 'Stacking', 'group', 'A\nB\nC', expected=(3,0))
+        expect(page.get_by_text('STACKING A AND B ON THE COUNTER E2E', exact=True)).to_be_visible()
         # Preview is non-mutating for tasks (catalogue registration is intentional).
         assert request(user, 'GET', f'/sessions/{world.sid}/tasks?allocation_id={allocation["id"]}') == []
         confirm_generation(page, 3, 0)
@@ -392,8 +393,8 @@ def test_finish_confirm_refresh_and_retake(browser, world):
     tid = seed_tasks(world, ['Red cup'])[0]['id']
     with actor_browser(browser,world.users['operator'],'finish-retake') as context:
         dash=login(context,world.users['operator']); workspace(dash,world)
-        page=open_task(context,dash,'STACKING RED CUP')
-        expect(page.get_by_role('heading',name='A-01 STACKING RED CUP')).to_be_visible()
+        page=open_task(context,dash,'STACKING RED CUP ON THE TABLE 1')
+        expect(page.get_by_role('heading',name='A-01 STACKING RED CUP ON THE TABLE 1')).to_be_visible()
         assert task(world,tid)['task_id'] is None
         expect(page.locator('#timer-min')).to_have_value('4')
         expect(page.locator('#timer-sec')).to_have_value('00')
@@ -427,7 +428,7 @@ def test_finish_confirm_refresh_and_retake(browser, world):
         assert result['device']['umi_left']=='31' and result['device']['sd_cards']==['21','E4']
         page.get_by_role('button',name='Retake',exact=True).click()
         page.get_by_role('button',name='Pick retake',exact=True).click()
-        expect(page.get_by_role('heading',name='A-01 STACKING RED CUP')).to_be_visible()
+        expect(page.get_by_role('heading',name='A-01 STACKING RED CUP ON THE TABLE 1')).to_be_visible()
         start(page,'3','45'); finish(page,'3.5'); complete(page,3.5,9)
         done=task(world,tid)
         assert done['task_id']=='A-01' and done['effective_attempt_number']==2 and len(done['attempts'])==2
@@ -437,7 +438,7 @@ def test_finish_confirm_refresh_and_retake(browser, world):
         # Cross-equipment repeat creates a new task; source ID and history remain unchanged.
         page.locator('#repeat-equipment').select_option(str(world.allocations['B']['id']))
         page.get_by_role('button',name='Create repeat task',exact=True).click()
-        expect(page.get_by_role('heading',name='B-01 STACKING RED CUP')).to_be_visible(timeout=15000)
+        expect(page.get_by_role('heading',name='B-01 STACKING RED CUP ON THE TABLE 1')).to_be_visible(timeout=15000)
         expect(page.get_by_role('heading',name='Set countdown')).to_be_visible()
         repeated=page.url.split('/tasks/')[1].split('?')[0]
         assert repeated!=tid and task(world,repeated)['task_id'] is None
@@ -449,17 +450,17 @@ def test_finish_confirm_refresh_and_retake(browser, world):
 
 def test_switch_abort_expiry_and_stale_tabs(browser, world):
     tasks=seed_tasks(world,['Alpha','Beta','Gamma'])
-    ids={t['title_body'].split()[-1]:t['id'] for t in tasks}
+    ids={t['title_body'].removeprefix('STACKING ').removesuffix(' ON THE TABLE 1'):t['id'] for t in tasks}
     with actor_browser(browser,world.users['operator'],'switch-abort') as context:
         dash=login(context,world.users['operator']); workspace(dash,world)
-        first=open_task(context,dash,'STACKING ALPHA'); start(first)
+        first=open_task(context,dash,'STACKING ALPHA ON THE TABLE 1'); start(first)
         old=task(world,ids['ALPHA']); old_selection=old['selection_id']; old_attempt=old['attempts'][0]['id']
-        second=open_task(context,dash,'STACKING BETA')
+        second=open_task(context,dash,'STACKING BETA ON THE TABLE 1')
         expect(second.get_by_text(re.compile('Previous task aborted.*A-01 released'))).to_be_visible(timeout=15000)
         expect(first.get_by_role('button',name='Finish',exact=True)).to_have_count(0,timeout=15000)
         aborted=task(world,ids['ALPHA']); assert aborted['status']=='incomplete' and aborted['task_id'] is None and aborted['attempts'][0]['state']=='aborted'
         start(second); finish(second,'4')
-        third=open_task(context,dash,'STACKING GAMMA')
+        third=open_task(context,dash,'STACKING GAMMA ON THE TABLE 1')
         expect(third.get_by_text(re.compile('Previous task aborted.*A-01 released'))).to_be_visible()
         assert task(world,ids['BETA'])['attempts'][0]['state']=='aborted'
         start(third,'0','1')
@@ -471,7 +472,7 @@ def test_switch_abort_expiry_and_stale_tabs(browser, world):
         expect(third.get_by_role('button',name='Start Again / Pick',exact=True)).to_be_visible()
         assert task(world,ids['GAMMA'])['attempts'][0]['state']=='aborted'
         # Reopen first task in a fresh tab; old tab must not silently control it.
-        again=open_task(context,dash,'STACKING ALPHA')
+        again=open_task(context,dash,'STACKING ALPHA ON THE TABLE 1')
         expect(again.get_by_role('heading',name='Set countdown')).to_be_visible()
         expect(first.get_by_role('button',name='Recover current selection')).to_be_visible(timeout=15000)
         assert task(world,ids['ALPHA'])['provisional_task_id']=='A-01'
@@ -484,19 +485,19 @@ def test_switch_abort_expiry_and_stale_tabs(browser, world):
 def test_history_corrections_and_supervisor_recovery(browser, world):
     tasks=seed_tasks(world,['History cup','Abandoned cup'])
     ids={t['title_body']:t['id'] for t in tasks}
-    tid=ids['STACKING HISTORY CUP']; abandoned_id=ids['STACKING ABANDONED CUP']
+    tid=ids['STACKING HISTORY CUP ON THE TABLE 1']; abandoned_id=ids['STACKING ABANDONED CUP ON THE TABLE 1']
     operator=world.users['operator']; supervisor=world.users['supervisor']; other=world.users['other']
     with ExitStack() as contexts:
         context=contexts.enter_context(actor_browser(browser,operator,'history-operator'))
         dash=login(context,operator); workspace(dash,world)
-        page=open_task(context,dash,'STACKING HISTORY CUP'); start(page); finish(page,'4'); complete(page,4,8)
+        page=open_task(context,dash,'STACKING HISTORY CUP ON THE TABLE 1'); start(page); finish(page,'4'); complete(page,4,8)
         page.get_by_role('button',name='Retake',exact=True).click()
         page.get_by_role('button',name='Pick retake',exact=True).click(); start(page); accept_dialog(page,'Abort')
         expect(page.get_by_role('button',name='Retake',exact=True)).to_be_visible()
         old=task(world,tid); assert old['effective_attempt_number']==1 and old['attempts'][1]['state']=='aborted'
         dash.get_by_role('link',name='History',exact=True).click()
         dash.get_by_placeholder('Task ID, operation or material').fill('A-01')
-        dash.get_by_role('link',name='A-01 STACKING HISTORY CUP',exact=True).click()
+        dash.get_by_role('link',name='A-01 STACKING HISTORY CUP ON THE TABLE 1',exact=True).click()
         expect(dash.get_by_text('Effective attempt: 1',exact=True)).to_be_visible()
         expect(dash.get_by_role('heading',name='Attempt 2 · aborted',exact=True)).to_be_visible()
         dash.get_by_role('button',name='Correct measurements',exact=True).click()
@@ -517,14 +518,14 @@ def test_history_corrections_and_supervisor_recovery(browser, world):
         request(world.users['admin'],'GET',f'/history/tasks/{tid}')
         # Leave running task by closing the tab (no abort). Supervisor recovers it.
         dash.get_by_role('link',name='DROP',exact=True).click(); workspace(dash,world)
-        work=open_task(context,dash,'STACKING ABANDONED CUP'); start(work)
+        work=open_task(context,dash,'STACKING ABANDONED CUP ON THE TABLE 1'); start(work)
         selected=task(world,abandoned_id)['selection_id']; work.close()
         assert task(world,abandoned_id)['status']=='in_progress'
         request(other,'POST',f'/history/tasks/{abandoned_id}/recover',{'selection_id':selected},expected=403)
         sup_context=contexts.enter_context(actor_browser(browser,supervisor,'history-supervisor'))
         sup=login(sup_context,supervisor); sup.get_by_role('link',name='History',exact=True).click()
         sup.get_by_label('Status',exact=True).select_option('selected')
-        sup.get_by_role('link',name='STACKING ABANDONED CUP',exact=True).click()
+        sup.get_by_role('link',name='STACKING ABANDONED CUP ON THE TABLE 1',exact=True).click()
         accept_dialog(sup,'Recover abandoned selection')
         expect(sup.get_by_text('Selection recovered.',exact=True)).to_be_visible()
         recovered=task(world,abandoned_id)
@@ -535,8 +536,8 @@ def test_history_corrections_and_supervisor_recovery(browser, world):
 def test_equipment_history_and_session_isolation(browser, world):
     user=world.users['operator']; supervisor=world.users['supervisor']
     tasks=seed_tasks(world,['First cup','Unused tray'])
-    tid=next(t['id'] for t in tasks if t['title_body']=='STACKING FIRST CUP')
-    unused=next(t['id'] for t in tasks if t['title_body']=='STACKING UNUSED TRAY')
+    tid=next(t['id'] for t in tasks if t['title_body']=='STACKING FIRST CUP ON THE TABLE 1')
+    unused=next(t['id'] for t in tasks if t['title_body']=='STACKING UNUSED TRAY ON THE TABLE 1')
     gid=str(world.allocations['A']['id'])
     root=f'/sessions/{world.sid}'
     def current_config():
@@ -545,7 +546,7 @@ def test_equipment_history_and_session_isolation(browser, world):
     with ExitStack() as contexts:
         context=contexts.enter_context(actor_browser(browser,user,'equipment-session-operator'))
         dash=login(context,user); workspace(dash,world)
-        page=open_task(context,dash,'STACKING FIRST CUP'); start(page)
+        page=open_task(context,dash,'STACKING FIRST CUP ON THE TABLE 1'); start(page)
         # Actual API rejects a hardware replacement while a task is selected/running.
         before=current_config()
         request(user,'POST',root+f'/grippers/{gid}/edit',before|{'umi_right':'45','expected':before,'reason':'Busy allocation test'},expected=409)
@@ -559,7 +560,7 @@ def test_equipment_history_and_session_isolation(browser, world):
         first=task(world,tid)
         assert first['gripper_allocation']['next_task_seq']==2 and first['attempts'][0]['device']['umi_right']=='32'
         # Leave before Start, then delete an unstarted task. No attempt or ID is created.
-        delete_page=open_task(context,dash,'STACKING UNUSED TRAY')
+        delete_page=open_task(context,dash,'STACKING UNUSED TRAY ON THE TABLE 1')
         expect(delete_page.get_by_role('heading',name='Set countdown')).to_be_visible()
         accept_dialog(delete_page,'Release selection')
         expect(delete_page.get_by_role('button',name='Pick task',exact=True)).to_be_visible()
@@ -597,8 +598,8 @@ def test_equipment_history_and_session_isolation(browser, world):
         expect(sup.get_by_role('heading',name='Generate tasks',exact=True)).to_be_visible()
         sup.locator('#gen-env').fill('Execution area'); sup.locator('#gen-station').fill('Table 1')
         preview(sup,'Stacking','single','First cup',expected=(1,0)); confirm_generation(sup,1,0)
-        next_page=open_task(sup_context,sup,'STACKING FIRST CUP')
-        expect(next_page.get_by_role('heading',name='D-01 STACKING FIRST CUP')).to_be_visible()
+        next_page=open_task(sup_context,sup,'STACKING FIRST CUP ON THE TABLE 1')
+        expect(next_page.get_by_role('heading',name='D-01 STACKING FIRST CUP ON THE TABLE 1')).to_be_visible()
         start(next_page,'4','0'); finish(next_page,'4'); complete(next_page,4,8)
         new_tid=next_page.url.split('/tasks/')[1].split('?')[0]
         new=request(supervisor,'GET',f'/tasks/{new_tid}')

@@ -109,3 +109,9 @@ See `docs/PHASE23_REPORT.md` for approved requirements, API contract, migration,
 - Baseline: merged Phase 3G `b23d0c4`, user-confirmed 222 passing tests.
 - Added six real-application Chromium journeys, isolated PostgreSQL 16 CI with restricted runtime database role and synthetic signed-token authentication. No production source changes or removed tests.
 - Local backend 88 passed/74 skipped; browser runner smoke and collection passed. Full app browser execution, PostgreSQL and frontend dependency-based checks pending CI. Target 162 backend + 60 frontend + 6 browser journeys (228). See `docs/PHASE3H_REPORT.md`.
+
+## Phase 3I-A — operational improvements candidate
+- Repeating expiry alarm; workstation-aware default titles and optional category title text.
+- Batched generation inserts and fewer redundant execution refreshes/reads.
+- Added regression tests; updated existing browser title expectations without removing scenarios.
+- Authentication, migration head, runtime grants and CI workflows unchanged. See `docs/PHASE3I_A_REPORT.md` for limitations and verification status.

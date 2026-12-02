@@ -25,3 +25,13 @@ describe('Dynamic operations',()=>{
  it('supports named roles and optional custom title',()=>{const p=customInput('a','e','','Pouring','roles',['Content','Destination'],'{operation} {content} into {destination}','old',{0:'Water',1:'Kettle'});expect(p.role_materials).toEqual({content:['Water'],destination:['Kettle']});expect(p.materials).toEqual([]);expect(customError(p)).toBeNull()});
  it('rejects duplicate role names',()=>expect(customError(customInput('a','e','','Packing','roles',['Item',' item '],'','',{0:'A',1:'B'}))).not.toBeNull());
 });
+
+import {subjectTitleTemplate} from '../src/features/generation-utils';
+describe('workstation-aware titles',()=>{
+ it('builds the object category format with an optional workstation',()=>{
+  expect(subjectTitleTemplate(' Biscuits ',true)).toBe('{operation} THE Biscuits ON THE {workstation} USING {materials}');
+  expect(subjectTitleTemplate('Biscuits',false)).toBe('{operation} THE Biscuits USING {materials}');
+  expect(subjectTitleTemplate(' ',true)).toBe('');
+ });
+ it('escapes literal category braces',()=>expect(subjectTitleTemplate('Boxes {small}',true)).toBe('{operation} THE Boxes {{small}} ON THE {workstation} USING {materials}'));
+});

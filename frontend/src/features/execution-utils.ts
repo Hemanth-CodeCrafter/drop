@@ -12,3 +12,13 @@ export function completionValues(cycles:string,minutes:string){
  if(!/^\d+$/.test(cycles)||!/^\d+(?:\.\d{1,3})?$/.test(minutes))return null;
  const c=Number(cycles),m=Number(minutes);return Number.isSafeInteger(c)&&c<=2147483647&&m<=1000000?{cycles:c,minutes:m}:null;
 }
+
+// Keep at most one repeating alarm per mounted execution view.
+export function repeatAlarm(beep:()=>void, schedule:(fn:()=>void,ms:number)=>number, cancel:(id:number)=>void):()=>void {
+ beep();
+ const id=schedule(beep,650);
+ return ()=>cancel(id);
+}
+export function shouldAlarm(active:{finished_at?:string|null}|null,remaining:number):boolean {
+ return !!active&&!active.finished_at&&remaining<=0;
+}

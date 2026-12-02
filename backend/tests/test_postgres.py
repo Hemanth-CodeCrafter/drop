@@ -1419,3 +1419,22 @@ def test_history_concurrent_corrections_and_replay_authorization(pg,setup):
         db.execute(delete(m.assignment).where(m.assignment.c.user_id==winner['id'],m.assignment.c.session_id==sid))
     with pytest.raises(DomainError) as err:_history_correct(pg,winner,tid,aid,key,body)
     assert err.value.code=='UNAUTHORIZED_ACTION'
+
+
+def test_bulk_generation_preserves_order_and_material_links(pg,setup):
+    actor,_,sid,p=setup
+    p={**p,'materials':['Zebra','Alpha','Beta']}
+    result=gen(pg,actor,sid,p,'phase3i-bulk-generation')
+    tasks=result['tasks']
+    assert [t['title_body'] for t in tasks]==['SORTING ALPHA','SORTING BETA','SORTING ZEBRA']
+    assert len({t['id'] for t in tasks})==3
+    assert all(t['task_seq'] is None for t in tasks)
+    with pg.begin() as db:
+        for t in tasks:
+            items=s.rows(db,select(m.material).where(m.material.c.task_id==UUID(t['id'])))
+            assert len(items)==1 and items[0]['name_display'].upper()==t['title_body'].removeprefix('SORTING ')
+        assert db.scalar(select(func.count()).select_from(m.batch_input).where(m.batch_input.c.batch_id==UUID(result['batch']['id'])))==3
+    replay=gen(pg,actor,sid,p,'phase3i-bulk-generation')
+    assert replay==result
+    duplicate=gen(pg,actor,sid,p,'phase3i-bulk-generation-duplicate')
+    assert duplicate['tasks']==[] and len(duplicate['skipped'])==3

@@ -42,3 +42,10 @@ export function workstationSuggestions(catalogue:SiteCatalogue,environmentName:s
  const ids=new Set(catalogue.environment.filter(e=>e.active&&workspaceNameKey(e.name)===workspaceNameKey(environmentName)).map(e=>e.id));
  return [...new Set(catalogue.workstation.filter(w=>w.active&&ids.has(w.environment_id)).map(w=>w.name))].sort();
 }
+
+// Object category is title text, not a new duplicate-identity dimension.
+// Escape literal braces before embedding a category into the existing template contract.
+export function subjectTitleTemplate(subject:string,hasWorkstation:boolean):string {
+ const name=subject.trim().replace(/\s+/g,' ').replaceAll('{','{{').replaceAll('}','}}');
+ return name?`{operation} THE ${name}${hasWorkstation?' ON THE {workstation}':''} USING {materials}`:'';
+}

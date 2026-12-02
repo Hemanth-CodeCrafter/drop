@@ -126,6 +126,10 @@ def _body(op: OperationSpec, items: tuple[tuple[str | None, str], ...], workstat
             if field == "workstation" and not workstation.strip():
                 raise ValueError("Workstation required by title template")
         body = " ".join(op.title_template.format(**fields).split())
+        # Default titles carry the workstation when supplied; explicit templates
+        # retain their exact grammar (including role-based destinations).
+        if op.title_template == "{operation} {materials}" and workstation.strip():
+            body += " ON THE " + " ".join(workstation.split())
         if not body: raise ValueError("Empty title")
         return body
     except (KeyError, ValueError, IndexError) as exc:
