@@ -213,6 +213,9 @@ def sessions(db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int=Query
     if shift_id: q=q.where(m.work_session.c.shift_id==shift_id)
     if actor['role'] in ('operator','supervisor'): q=q.where(m.work_session.c.id.in_(select(m.assignment.c.session_id).where(m.assignment.c.user_id==actor['id'])))
     return [session_response(x) for x in s.rows(db,q.order_by(m.work_session.c.session_date.desc(),m.work_session.c.id).limit(limit).offset(offset))]
+@app.get('/api/v1/sessions/{sid}')
+def session_detail(sid:UUID,db:DB,actor:Actor):
+    return session_response(s.read_session(db,actor,sid))
 @app.post('/api/v1/sessions')
 def open_session(p:SessionInput,db:DB,actor:Actor,key:Key):
     data=p.model_dump(); return session_response(s.command(db,actor,key,'open_session',data,lambda:s.session_open(db,actor,key,data)))
