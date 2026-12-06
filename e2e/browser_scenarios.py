@@ -194,7 +194,7 @@ def actor_browser(browser, user, label):
     errors = []
     context.on('page', lambda page: page.on('pageerror', lambda error: errors.append(str(error))))
     context.on('response', lambda r: errors.append(f'Unexpected server error: {r.status} {r.url}') if r.url.startswith(API) and r.status >= 500 else None)
-    # Only the identity provider is simulated. Never intercept /api/v1 requests.
+    # The identity provider is simulated. Fault tests may drop delivery to or from the real API.
     # Use synthetic credentials and signed tokens, no production secrets or data.
     def auth_route(route):
         req = route.request
@@ -719,3 +719,72 @@ def test_workspace_survives_continuous_recording(browser, world):
         assert {row['task_id'] for row in details} == {f'A-{i:02d}' for i in range(1, 21)}
         assert all(len(row['attempts']) == 1 for row in details)
         assert all(row['gripper_allocation']['next_task_seq'] == 21 for row in details)
+
+
+@pytest.mark.parametrize('committed', [False, True], ids=['request-lost', 'response-lost'])
+def test_confirmation_recovery_after_reload(browser, world, committed):
+    user = world.users['operator']
+    allocation = str(world.allocations['A']['id'])
+    task_path = f'/sessions/{world.sid}/tasks?allocation_id={allocation}'
+
+    def intercept_once(page, url):
+        sent = []
+
+        def intercept(route):
+            if route.request.method != 'POST':
+                route.continue_()
+                return
+            sent.append((route.request.headers['idempotency-key'], route.request.post_data_json))
+            if len(sent) > 1:
+                route.continue_()
+                return
+            if committed:
+                # Execute against real FastAPI/PostgreSQL and lose only the browser response.
+                assert route.fetch().ok
+            route.abort()
+        page.route(url, intercept)
+        return sent
+
+    with actor_browser(browser, user, f'confirm-recovery-{committed}') as context:
+        dashboard = login(context, user)
+        workspace(dashboard, world)
+        dashboard.locator('#gen-env').fill('Confirmation workbench')
+        preview(dashboard, 'Inspecting', 'single', 'Recovery sample')
+        batch_requests = intercept_once(dashboard, '**/generation-batches')
+        dashboard.get_by_role('button', name='Confirm generation', exact=True).click()
+        expect(dashboard.get_by_role('alert')).to_contain_text('Unable to load')
+        before_retry = request(user, 'GET', task_path)
+        assert len(before_retry) == int(committed)
+
+        dashboard.reload()
+        dashboard.get_by_role('button', name='Retry confirmation', exact=True).click()
+        expect(dashboard.get_by_text('Created 1 tasks; skipped 0 duplicates.', exact=True)).to_be_visible()
+        rows = request(user, 'GET', task_path)
+        assert len(rows) == 1
+        tid = rows[0]['id']
+        if committed:
+            assert before_retry[0]['id'] == tid
+        assert len(batch_requests) == 2 and batch_requests[0] == batch_requests[1]
+
+        execution = open_task(context, dashboard, 'INSPECTING RECOVERY SAMPLE')
+        start(execution)
+        finish(execution, '4')
+        execution.locator('#captured').fill('2.5')
+        execution.locator('#cycles').fill('13')
+        completion_requests = intercept_once(execution, '**/attempts/*/complete')
+        with execution.expect_event('requestfailed', predicate=lambda req: req.url.endswith('/complete')):
+            execution.get_by_role('button', name='Confirm completion', exact=True).click()
+        execution.reload()
+        if not committed:
+            expect(execution.locator('#captured')).to_have_value('2.5')
+            expect(execution.locator('#cycles')).to_have_value('13')
+            execution.get_by_role('button', name='Retry completion', exact=True).click()
+            assert len(completion_requests) == 2 and completion_requests[0] == completion_requests[1]
+        expect(execution.get_by_role('button', name='Retake', exact=True)).to_be_visible()
+        result = task(world, tid)
+        assert result['task_id'] == 'A-01'
+        assert len(result['attempts']) == 1
+        assert result['attempts'][0]['cycles'] == 13
+        assert float(result['attempts'][0]['captured_minutes']) == 2.5
+        assert result['gripper_allocation']['next_task_seq'] == 2
+        assert len(completion_requests) == (1 if committed else 2)

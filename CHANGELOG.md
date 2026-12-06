@@ -1,5 +1,11 @@
 # DROP changelog
 
+## Phase 3J — confirmation recovery
+
+- Keep the submitted generation request and its idempotency key until confirmation returns. After reload, **Retry confirmation** sends the original batch request.
+- Recover a recording result from the server after reload. If it is still awaiting confirmation, **Retry completion** uses the original captured minutes, cycles, and idempotency key for that attempt and selection.
+- Browser tests interrupt requests before delivery and after the server has committed. They check task UUIDs, exact retries, recording values, and the counter. No database migration is required.
+
 ## Phase 3J — workspace recovery
 
 - Restore working date, site, shift, session, and equipment in the same browser for the same operator and deployment. The API validates session access by ID independently of the session list page.
