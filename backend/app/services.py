@@ -238,7 +238,7 @@ def save_operation(db,actor,key,p,spec):
         if roles!=spec.role_keys: continue
         if not op['active']: fail('INVALID_GENERATION_REQUEST','Matching operation preset is inactive')
         return op['id']
-    op=add(db,m.operation,code=spec.code,name=spec.name,pattern=spec.pattern,group_size=2 if spec.pattern==g.GROUP else None,title_template=spec.title_template)
+    op=add(db,m.operation,code=spec.code,name=spec.name,pattern=spec.pattern,group_size=spec.group_size if spec.pattern==g.GROUP else None,title_template=spec.title_template)
     for pos,role in enumerate(spec.role_keys,1): db.execute(insert(m.role).values(operation_id=op['id'],role_key=role,position=pos))
     audit(db,actor,key,'create_operation',m.operation,op['id'],None,op|{'role_keys':list(spec.role_keys)})
     return op['id']

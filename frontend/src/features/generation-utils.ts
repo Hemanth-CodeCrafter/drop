@@ -13,21 +13,24 @@ export function inputError(body:GenerationInput,operation:Catalogue['operation']
  if(!lists.length||lists.some(x=>!x.length))return 'Enter materials for every required field.';
  const all=lists.flat();if(all.length>30)return 'Enter at most 30 material lines per batch.';
  if(all.some(x=>Array.from(x).length>200||x.includes('\0')))return 'Each material must contain at most 200 characters and no null character.';
- if(operation.pattern==='group'&&body.materials.length<(operation.group_size??2))return `Enter at least ${operation.group_size??2} materials.`;
+ if(operation.pattern==='group'){
+  const unique=new Set(body.materials.map(x=>x.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()));
+  if(unique.size<(operation.group_size??2))return `Enter at least ${operation.group_size??2} distinct materials.`;
+ }
  return null;
 }
 
 export function roleKey(value:string):string{return value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,'_')}
-export function customInput(allocation:string,environment:string,station:string,name:string,pattern:Catalogue['operation'][number]['pattern'],roleNames:string[],template:string,text:string,roleText:Record<string,string>):GenerationInput{
+export function customInput(allocation:string,environment:string,station:string,name:string,pattern:Catalogue['operation'][number]['pattern'],roleNames:string[],template:string,text:string,roleText:Record<string,string>,groupSize:number=2):GenerationInput{
  const roles=pattern==='roles'?roleNames.map(roleKey):[];
  const role_materials=pattern==='roles'?Object.fromEntries(roles.map((r,i)=>[r,materialLines(roleText[String(i)]??'')])):{};
- return {allocation_id:allocation,environment_id:environment,workstation_id:station||null,custom_operation:{name:name.trim(),pattern,role_keys:roles,title_template:template.trim()||null},materials:pattern==='roles'?[]:materialLines(text),role_materials};
+ return {allocation_id:allocation,environment_id:environment,workstation_id:station||null,custom_operation:{name:name.trim(),pattern,...(pattern==='group'&&groupSize===3?{group_size:3 as const}:{}),role_keys:roles,title_template:template.trim()||null},materials:pattern==='roles'?[]:materialLines(text),role_materials};
 }
 export function customError(body:GenerationInput):string|null{
  const op=body.custom_operation;if(!op)return 'Enter a task type.';
  if(!op.name||Array.from(op.name).length>200)return 'Enter a task type of 1–200 characters.';
  if(op.pattern==='roles'&&(op.role_keys.length<2||op.role_keys.length>30||new Set(op.role_keys).size!==op.role_keys.length||op.role_keys.some(r=>!(/^[a-z][a-z0-9_]{0,63}$/).test(r)||['operation','materials','workstation'].includes(r))))return 'Use distinct role names (letters, digits, underscores; no reserved names).';
- return inputError(body,{id:'',active:true,code:'',name:op.name,pattern:op.pattern,group_size:2,title_template:op.title_template??'{operation} {materials}'});
+ return inputError(body,{id:'',active:true,code:'',name:op.name,pattern:op.pattern,group_size:op.group_size??2,title_template:op.title_template??'{operation} {materials}'});
 }
 
 // Suggestions are convenience only; the server owns normalization and identity.

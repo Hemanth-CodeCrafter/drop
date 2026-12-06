@@ -18,7 +18,7 @@ export interface SessionFilters {site_id?:UUID;session_date?:string;shift_id?:UU
 export interface TaskFilters {status?:TaskStatus;search?:string;environment_id?:UUID;workstation_id?:UUID}
 export interface SessionSummary {counts:Record<TaskStatus,number>;total:number}
 export interface EquipmentInput {prefix:string;starting_task_number?:number;umi_left:string;umi_right:string;trinet:string|null;sd_cards:string[]}
-export interface CustomOperation {name:string;pattern:'single'|'group'|'roles';role_keys:string[];title_template:string|null}
+export interface CustomOperation {name:string;pattern:'single'|'group'|'roles';group_size?:2|3;role_keys:string[];title_template:string|null}
 export interface GenerationInput {allocation_id:UUID;environment_id:UUID;workstation_id:UUID|null;operation_id?:UUID;custom_operation?:CustomOperation;materials:string[];role_materials:Record<string,string[]>}
 export interface PlannedTask {operation_code:string;pattern:string;materials:[string|null,string][];signature:string;title_body:string;environment_id:UUID;workstation_id:UUID|null}
 export interface SkippedTask {task:PlannedTask;reason:string}

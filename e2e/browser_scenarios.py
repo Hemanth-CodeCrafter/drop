@@ -388,6 +388,22 @@ def test_dynamic_generation_and_equipment(browser, world):
         catalogue=request(user,'GET',f'/sites/{world.site["id"]}/catalogue')
         assert len([e for e in catalogue['environment'] if e['name']=='Kitchen E2E'])==1
         assert len([w for w in catalogue['workstation'] if w['name']=='Counter E2E'])==1
+        # Three-item combinations coexist with existing pairs, and order is immaterial.
+        page.locator('#gen-station').fill('Counter E2E')
+        preview(page, 'Stacking', 'group3', 'A\nB\nC\nD', expected=(4,0))
+        expect(page.get_by_text('STACKING A, B AND C ON THE COUNTER E2E', exact=True)).to_be_visible()
+        confirm_generation(page,4,0)
+        preview(page, 'STACKING', 'group3', 'D\nC\nB\nA', expected=(0,4))
+        expect(page.get_by_role('button', name='Confirm generation', exact=True)).to_be_disabled()
+        triples=request(user,'GET','/catalogue')['operation']
+        preset=next(o for o in triples if o['name']=='Stacking' and o['pattern']=='group' and o['group_size']==3)
+        page.locator('#gen-op').select_option(preset['id'])
+        expect(page.locator('#gen-pattern')).to_have_value('group3')
+        page.locator('#gen-materials').fill('A\nB\nC')
+        page.get_by_role('button',name='Save workspace & preview tasks').click()
+        expect(page.get_by_role('heading',name='Preview: 0 new · 1 duplicates')).to_be_visible(timeout=15000)
+        tasks=request(user,'GET',f'/sessions/{world.sid}/tasks?allocation_id={allocation["id"]}')
+        assert len(tasks)==19 and all(t['task_seq'] is None and t['status']=='pending' for t in tasks)
         # Recall after reload: only physical identifiers are copied, never prefix/counter.
         page.reload(); workspace(page,world)
         page.get_by_text('Register new equipment', exact=True).click()

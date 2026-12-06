@@ -1535,3 +1535,43 @@ def test_handover_start_number_and_bulk_delete(pg,setup):
         assert s.one(db,m.allocation,allocation['id'])['next_task_seq']==25
         assert db.scalar(select(func.count()).select_from(m.attempt).where(m.attempt.c.task_id==ids[0]))==1
     assert len(gen(pg,a,sid,req,'handover-regenerate')['tasks'])==2
+
+
+def test_three_material_generation_saved_preset_operator_scope_and_deletion(pg,setup):
+    a,b,sid,p=setup
+    p={k:v for k,v in p.items() if k!='operation_id'}
+    custom={'name':'Stacking','pattern':'group','group_size':3}
+    req=p|{'custom_operation':custom,'materials':['Red','Blue','Green','Yellow']}
+    with pg.begin() as db:
+        before=db.scalar(select(func.count()).select_from(m.operation))
+        assert len(s.generation_plan(db,a,sid,req).created)==4
+        assert db.scalar(select(func.count()).select_from(m.operation))==before
+    first=gen(pg,a,sid,req,'triple-first')
+    assert len(first['tasks'])==4 and not first['skipped']
+    assert gen(pg,a,sid,req,'triple-first')==first
+    opid=UUID(first['tasks'][0]['operation_id'])
+    tid=UUID(first['tasks'][0]['id'])
+    with pg.begin() as db:
+        assert s.one(db,m.operation,opid)['group_size']==3
+        assert len(s.detail(db,tid)['materials'])==3
+        assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==1
+    saved=p|{'operation_id':opid,'materials':['yellow','green','blue','red']}
+    duplicate=gen(pg,a,sid,saved,'triple-saved')
+    assert not duplicate['tasks'] and len(duplicate['skipped'])==4
+    variant=req|{'custom_operation':custom|{'title_template':'{operation} WITH {materials}'}}
+    assert len(gen(pg,a,sid,variant,'triple-variant')['skipped'])==4
+    other=gen(pg,b,sid,req,'triple-other-operator')
+    assert len(other['tasks'])==4 and not other['skipped']
+    pair=gen(pg,a,sid,req|{'custom_operation':{'name':'Stacking','pattern':'group'}},'triple-pair')
+    assert len(pair['tasks'])==6 and not pair['skipped']
+    with pg.begin() as db:
+        assert s.one(db,m.operation,UUID(pair['tasks'][0]['operation_id']))['group_size']==2
+        s.delete_tasks(db,a,'triple-delete',sid,[tid])
+    regenerated=gen(pg,a,sid,saved,'triple-regenerate')
+    assert len(regenerated['tasks'])==1 and len(regenerated['skipped'])==3
+    selected=UUID(regenerated['tasks'][0]['id'])
+    started=cmd(pg,a,selected,'start',{'allocated_seconds':60},'triple-start')
+    assert started['provisional_task_id']=='A-01' and started['task_id'] is None
+    done=cmd(pg,a,selected,'complete',{},'triple-complete',UUID(started['attempts'][0]['id']))
+    assert done['task_id']=='A-01' and len(done['materials'])==3
+    assert len(gen(pg,a,sid,saved,'triple-completed-duplicate')['skipped'])==4
