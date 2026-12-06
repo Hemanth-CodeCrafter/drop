@@ -331,11 +331,13 @@ def test_authenticated_api_lifecycle(pg,setup,signed_tokens,monkeypatch):
 
 def test_migration_preserves_existing_task(pg):
     with pg.begin() as db:
-        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0007_execution_finish'
+        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0008_shift_handover'
         tid=db.scalar(select(m.task.c.id).join(m.batch,m.batch.c.id==m.task.c.batch_id).join(m.user,m.user.c.id==m.batch.c.requested_by).where(m.user.c.operator_code=='migration-baseline'))
         task=s.detail(db,tid)
         assert task['task_id']=='A-01' and task['status']=='completed' and task['title_body']=='Sorting Cup'
         assert task['attempts'][0]['cycles']==5 and task['effective_attempt_number']==1
+        original=s.one(db,m.batch,task['batch_id'])
+        assert task['generated_by']==original['requested_by']
 
 def test_database_rejects_context_mismatch(pg,setup):
     from sqlalchemy import update
@@ -419,7 +421,18 @@ def test_gripper_independent_sequences_and_operator_switch(pg,setup):
     assert third['attempts'][0]['performer_id']==str(a['id'])
     done=cmd(pg,a,tb2,'complete',{'captured_minutes':3},'cb2',UUID(third['attempts'][0]['id']))
     assert done['attempts'][0]['device']['umi_left']=='3'
-    with pytest.raises(DomainError): cmd(pg,a,ta,'retake',{'expected_last':1,'allocation_id':other['id']},'wrong-r')
+    # B's generation does not block A, even when A performed B's second task.
+    request={'expected_last':1,'allocation_id':other['id']}
+    repeated=cmd(pg,a,ta,'retake',request,'repeat-as-a')
+    assert repeated['status']=='pending' and repeated['task_id'] is None
+    assert repeated['attempts']==[] and repeated['generated_by']==str(a['id'])
+    assert repeated['allocation_id']==str(other['id']) and repeated['repeat_source_task_id']==str(ta)
+    with pg.begin() as db:
+        assert s.one(db,m.task,ta)['status']=='completed'
+        assert s.one(db,m.allocation,other['id'])['next_task_seq']==3
+    # A cannot generate that same repeat a second time.
+    with pytest.raises(DomainError) as err: cmd(pg,a,ta,'retake',request,'wrong-r')
+    assert err.value.code=='DUPLICATE_GENERATION'
     ready=cmd(pg,a,ta,'retake',{'expected_last':1},'r'); assert ready['task_id']=='A-01'
     with pytest.raises(DomainError): cmd(pg,a,ta,'start',{'allocation_id':other['id']},'wrong-s')
     retake=cmd(pg,a,ta,'start',{},'rs'); assert retake['task_id']=='A-01' and len(retake['attempts'])==2
