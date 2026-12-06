@@ -1,13 +1,27 @@
-import {useRef,useState} from 'react';
+import {readWorkspaceStorage,saveWorkspaceStorage,storedId,storedText} from './workspace-storage';
+import {useEffect,useRef,useState} from 'react';
 import type {Api} from '../api/client';
 import type {Catalogue,SiteCatalogue,GenerationInput,GenerationPreview,GenerationBatch} from '../api/types';
 import {Panel,Notice,Failure} from '../components/ui';
 import {generationInput,inputError,operationRoles,customInput,customError,roleKey,workspaceNames,workspaceNameError,workstationSuggestions,subjectTitleTemplate} from './generation-utils';
-export function GenerationPanel({api,sid,allocation,catalogue,siteCatalogue,onGenerated,onWorkspaceSaved}:{api:Api;sid:string;allocation:string;catalogue:Catalogue;siteCatalogue:SiteCatalogue;onGenerated:()=>void;onWorkspaceSaved:()=>void}){
- const [env,setEnv]=useState(''),[station,setStation]=useState(''),[opId,setOpId]=useState(''),[text,setText]=useState(''),[roleText,setRoleText]=useState<Record<string,string>>({});
+export function GenerationPanel({api,sid,allocation,draftKey,catalogue,siteCatalogue,onGenerated,onWorkspaceSaved}:{api:Api;sid:string;allocation:string;draftKey:string;catalogue:Catalogue;siteCatalogue:SiteCatalogue;onGenerated:()=>void;onWorkspaceSaved:()=>void}){
+ const [saved]=useState(()=>readWorkspaceStorage(draftKey));
+ const [env,setEnv]=useState(()=>storedText(saved.env)),[station,setStation]=useState(()=>storedText(saved.station));
+ const [opId,setOpId]=useState(()=>storedId(saved.opId)),[text,setText]=useState(()=>storedText(saved.text));
+ const [roleText,setRoleText]=useState<Record<string,string>>(()=>Object.fromEntries(
+  Array.from({length:30},(_,i)=>[String(i),storedText((saved.roleText as Record<string,unknown>|null)?.[i])])
+ ));
  const [preview,setPreview]=useState<{body:GenerationInput;result:GenerationPreview;key:string}|null>(null),[result,setResult]=useState<GenerationBatch|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState<unknown>(null),[uncertain,setUncertain]=useState(false);
  const lock=useRef(false);
- const [name,setName]=useState(''),[pattern,setPattern]=useState<'single'|'group'|'roles'>('single'),[groupSize,setGroupSize]=useState(2),[allowRepeated,setAllowRepeated]=useState(false),[roleNames,setRoleNames]=useState(['content','destination']),[template,setTemplate]=useState(''),[subject,setSubject]=useState('');
+ const [name,setName]=useState(()=>storedText(saved.name));
+ const [pattern,setPattern]=useState<'single'|'group'|'roles'>(()=>saved.pattern==='group'||saved.pattern==='roles'?saved.pattern:'single');
+ const [groupSize,setGroupSize]=useState(()=>typeof saved.groupSize==='number'&&Number.isInteger(saved.groupSize)&&saved.groupSize>=2&&saved.groupSize<=30?saved.groupSize:2);
+ const [allowRepeated,setAllowRepeated]=useState(saved.allowRepeated===true);
+ const [roleNames,setRoleNames]=useState(()=>Array.isArray(saved.roleNames)&&saved.roleNames.length>=2?saved.roleNames.slice(0,30).map(storedText):['content','destination']);
+ const [template,setTemplate]=useState(()=>storedText(saved.template)),[subject,setSubject]=useState(()=>storedText(saved.subject));
+ useEffect(()=>{
+  saveWorkspaceStorage(draftKey,{env,station,opId,text,roleText,name,pattern,groupSize,allowRepeated,roleNames,template,subject});
+ },[draftKey,env,station,opId,text,roleText,name,pattern,groupSize,allowRepeated,roleNames,template,subject]);
  const op=catalogue.operation.find(o=>o.id===opId&&o.active),roles=operationRoles(catalogue,opId);
  const defaultFormat=!template.trim()||template.trim()==='{operation} {materials}';
  const effectiveTemplate=pattern!=='roles'&&defaultFormat&&subject.trim()?subjectTitleTemplate(subject,!!station.trim()):template;
@@ -21,7 +35,7 @@ export function GenerationPanel({api,sid,allocation,catalogue,siteCatalogue,onGe
  function changed(){setPreview(null);setResult(null);setError(null)}
  async function run(fn:()=>Promise<void>){if(lock.current)return;lock.current=true;setBusy(true);setError(null);try{await fn()}catch(e){setError(e)}finally{lock.current=false;setBusy(false)}}
  async function plan(){if(validation)return;setPreview(null);setResult(null);await run(async()=>{const resolved=await api.resolveWorkspace(sid,workspace,crypto.randomUUID());onWorkspaceSaved();const body=makeBody(resolved.environment.id,resolved.workstation?.id??'');const r=await api.previewGeneration(sid,body);setPreview({body,result:r,key:crypto.randomUUID()})})}
- async function commit(){if(!preview)return;await run(async()=>{setUncertain(true);const r=await api.generateBatch(sid,preview.body,preview.key);setResult(r);setPreview(null);setUncertain(false);setText('');setRoleText({});onGenerated()})}
+ async function commit(){if(!preview)return;await run(async()=>{setUncertain(true);const r=await api.generateBatch(sid,preview.body,preview.key);setResult(r);setPreview(null);setUncertain(false);onGenerated()})}
  const frozen=busy||uncertain;
  return <Panel><h2>Generate tasks</h2><p className="muted">Enter only materials for this batch. Existing tasks are checked for duplicates, not reused as inputs. IDs are assigned only on completion.</p>
  <fieldset disabled={frozen} className="space-y-3 mt-3"><div><label htmlFor="gen-env">Environment</label><input id="gen-env" list="gen-env-names" maxLength={200} value={env} onChange={e=>{setEnv(e.target.value);setStation('');changed()}} placeholder="Enter or select an environment"/><datalist id="gen-env-names">{siteCatalogue.environment.filter(x=>x.active).map(x=><option key={x.id} value={x.name}/>)}</datalist></div>
@@ -35,6 +49,7 @@ export function GenerationPanel({api,sid,allocation,catalogue,siteCatalogue,onGe
  <button className="primary" type="button" disabled={!!validation||frozen} onClick={()=>void plan()}>Save workspace &amp; preview tasks</button>{validation&&<p className="muted">{validation}</p>}</fieldset>
  {error!==null&&<Failure error={error}/>}
  {preview&&<div className="space-y-3 mt-4"><h3>Preview: {preview.result.created.length} new · {preview.result.skipped.length} duplicates</h3>{preview.result.collapsed_inputs.length>0&&<Notice>Repeated input names: {preview.result.collapsed_inputs.join(', ')}</Notice>}<ul className="max-h-64 overflow-auto divide-y">{preview.result.created.map(t=><li key={t.signature} className="py-2">{t.title_body}</li>)}{preview.result.skipped.map(t=><li key={t.task.signature} className="py-2 muted">Skipped: {t.task.title_body}</li>)}</ul><p className="muted">The server checks duplicates again at confirmation; final totals may differ.</p>{uncertain&&<Notice>Confirmation did not return a successful response. Retry the same request to recover its result, or refresh the dashboard before starting a new batch.</Notice>}<button className="primary" disabled={busy||!preview.result.created.length} onClick={()=>void commit()}>{uncertain?'Retry confirmation':'Confirm generation'}</button>{uncertain&&<button className="secondary ml-2" disabled={busy} onClick={()=>{setUncertain(false);changed();onGenerated()}}>Dismiss and refresh</button>}</div>}
- {result&&<Notice>Created {result.tasks.length} tasks; skipped {result.skipped.length} duplicates. Material inputs cleared for the next batch.</Notice>}
+ <button type="button" className="secondary mt-3" disabled={frozen||(!text&&!Object.values(roleText).some(Boolean))} onClick={()=>{setText('');setRoleText({});changed()}}>Clear materials</button>
+ {result&&<Notice>Created {result.tasks.length} tasks; skipped {result.skipped.length} duplicates.</Notice>}
  </Panel>
 }
