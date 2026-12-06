@@ -24,7 +24,9 @@ export function trackerRow(t:HistoryDetail,performerId?:string):TrackerRow {
  if(!a||a.state!=='completed'||a.invalid)throw new Error(`No visible valid effective attempt for ${t.task_id}.`);
  if(performerId&&a.performer_id!==performerId)throw new Error(`${t.task_id}: the effective performer differs from the selected performer filter.`);
  if(!a.device)throw new Error(`${t.task_id}: historical equipment snapshot is missing. Do not substitute current equipment.`);
- const materials=[...t.materials].sort((x,y)=>x.position-y.position).map(x=>x.name_display).join(', ');
+ const ordered=[...t.materials].sort((x,y)=>x.position-y.position);
+ const repeated=ordered.some(x=>(x.quantity??1)>1);
+ const materials=ordered.map(x=>repeated?`${x.quantity??1} × ${x.name_display}`:x.name_display).join(', ');
  return [dateCell(t.session.session_date),trackerText(t.task_id,true),trackerText(required(t.time_slot,'first-start time slot')),trackerText(required(a.performer_name,'performing operator')),trackerText(required(t.environment_name,'environment'),true),trackerText(required(t.title_body,'task title')),trackerText(required(materials,'materials')),numberCell(a.captured_minutes,'captured minutes'),numberCell(a.cycles,'cycles',true),trackerText(required(a.device.umi_left,'historical UMI left'),true),trackerText(required(a.device.umi_right,'historical UMI right'),true),trackerText(a.device.sd_cards?.join(', ')??'',true),trackerText(a.device.trinet??'',true)];
 }
 export function trackerTsv(rows:readonly TrackerRow[]):string{return rows.map(row=>row.join('\t')).join('\n');}

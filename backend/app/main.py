@@ -76,6 +76,7 @@ class CustomOperation(Input):
     name:Name
     pattern:Literal['single','group','roles']
     group_size:Literal[2,3]|None=None
+    allow_repeated_materials:bool=Field(default=False,strict=True)
     @field_validator('group_size',mode='before')
     @classmethod
     def validate_group_size(cls,value):
@@ -240,6 +241,7 @@ def generation_payload(p):
     if data['custom_operation'] is None: data.pop('custom_operation')
     else:
         custom=data['custom_operation']
+        if not custom['allow_repeated_materials']: custom.pop('allow_repeated_materials')
         # Do not change old request fingerprints or legacy pair preset identity.
         if custom['group_size'] is None or (custom['pattern']=='group' and custom['group_size']==2):
             custom.pop('group_size')

@@ -24,3 +24,9 @@ describe('advisory copied markers',()=>{
  it('deduplicates UUID markers, ignores malformed values and scopes storage by operator',()=>{const a='00000000-0000-4000-8000-000000000001',b='00000000-0000-4000-8000-000000000002';expect(mergeCopiedTrackerIds([a,b],[a,'bad'])).toEqual([b,a]);expect(decodeCopiedTrackerIds(JSON.stringify([a,a,4,'bad']))).toEqual([a]);expect(decodeCopiedTrackerIds('oops')).toEqual([]);expect(copiedTrackerKey('one')).not.toBe(copiedTrackerKey('two'))});
  it('caps stored markers at 2000 recent UUIDs',()=>{const ids=Array.from({length:2001},(_,i)=>`00000000-0000-4000-8000-${String(i).padStart(12,'0')}`);expect(mergeCopiedTrackerIds([],ids)).toEqual(ids.slice(1))});
 });
+
+it('exports explicit material quantities without changing the 13-column layout',()=>{
+ const mixed={...detail,materials:[{name_display:'Brand X',role_key:null,position:1,quantity:2},{name_display:'Brand Y',role_key:null,position:2,quantity:1}]};
+ expect(trackerRow(mixed)[6]).toBe('2 × Brand X, 1 × Brand Y');
+ expect(trackerRow(mixed)).toHaveLength(13);
+});

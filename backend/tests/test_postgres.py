@@ -34,7 +34,9 @@ def pg():
             site=s.add(db,m.site,name='migration-baseline'); shift=s.add(db,m.shift,name='migration-baseline',start_time=time(20),end_time=time(2))
             session=s.add(db,m.work_session,site_id=site['id'],shift_id=shift['id'],session_date=date(2026,11,7),shift_start=time(20),shift_end=time(2))
             env=s.add(db,m.environment,name='migration-baseline',normalized_name='migration-baseline')
-            op=s.add(db,m.operation,code='migration-baseline',name='Sorting',pattern='single',title_template='{operation} {materials}')
+            from sqlalchemy import MetaData, Table
+            old_op=Table('operation',MetaData(schema='drop'),autoload_with=db)
+            op=s.add(db,old_op,id=uuid4(),code='migration-baseline',name='Sorting',pattern='single',title_template='{operation} {materials}')
             # Use reflected old tables: current mappings contain revision 0003 columns.
             from sqlalchemy import MetaData, Table, update
             from hashlib import sha256
@@ -44,6 +46,7 @@ def pg():
             bid=uuid4(); tid=uuid4(); stamp=s.now(db)
             db.execute(insert(old_batch).values(id=bid,session_id=session['id'],environment_id=env['id'],operation_id=op['id'],requested_by=actor['id'],request_key='baseline',created_count=1,skipped_count=0))
             db.execute(insert(old_task).values(id=tid,session_id=session['id'],batch_id=bid,environment_id=env['id'],operation_id=op['id'],status='completed',title_body='Sorting Cup',signature='legacy',signature_hash=sha256(b'legacy').hexdigest(),task_prefix='A',task_seq=1,first_started_at=stamp))
+            db.execute(insert(Table('task_material',md,autoload_with=db)).values(task_id=tid,position=1,name_display='Cup',name_normalized='cup'))
             s.add(db,Table('task_attempt',md,autoload_with=db),id=uuid4(),task_id=tid,attempt_number=1,requested_by=actor['id'],performer_id=actor['id'],state='completed',allocated_seconds=180,started_at=stamp,ended_at=stamp,cycles=5)
             s.change(db,m.work_session,session['id'],next_task_seq=2)
         alembic.upgrade(cfg,'head')
@@ -331,13 +334,15 @@ def test_authenticated_api_lifecycle(pg,setup,signed_tokens,monkeypatch):
 
 def test_migration_preserves_existing_task(pg):
     with pg.begin() as db:
-        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0008_shift_handover'
+        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0009_material_repetition'
         tid=db.scalar(select(m.task.c.id).join(m.batch,m.batch.c.id==m.task.c.batch_id).join(m.user,m.user.c.id==m.batch.c.requested_by).where(m.user.c.operator_code=='migration-baseline'))
         task=s.detail(db,tid)
         assert task['task_id']=='A-01' and task['status']=='completed' and task['title_body']=='Sorting Cup'
         assert task['attempts'][0]['cycles']==5 and task['effective_attempt_number']==1
         original=s.one(db,m.batch,task['batch_id'])
         assert task['generated_by']==original['requested_by']
+        assert task['materials'][0]['quantity']==1
+        assert s.one(db,m.operation,task['operation_id'])['allow_repeated_materials'] is False
 
 def test_database_rejects_context_mismatch(pg,setup):
     from sqlalchemy import update
@@ -1575,3 +1580,46 @@ def test_three_material_generation_saved_preset_operator_scope_and_deletion(pg,s
     done=cmd(pg,a,selected,'complete',{},'triple-complete',UUID(started['attempts'][0]['id']))
     assert done['task_id']=='A-01' and len(done['materials'])==3
     assert len(gen(pg,a,sid,saved,'triple-completed-duplicate')['skipped'])==4
+
+
+def test_repeated_material_preset_quantity_and_duplicate_scope(pg,setup):
+    a,b,sid,p=setup
+    p={k:v for k,v in p.items() if k!='operation_id'}
+    custom={'name':'Stacking','pattern':'group','group_size':3}
+    plain=p|{'custom_operation':custom,'materials':['Oreo','Bourbon','Good Day']}
+    old=gen(pg,a,sid,plain,'plain-triple')
+    req=plain|{'custom_operation':custom|{'allow_repeated_materials':True}}
+    with pg.begin() as db:
+        plan=s.generation_plan(db,a,sid,req)
+        assert len(plan.created)==9 and len(plan.skipped)==1
+    first=gen(pg,a,sid,req,'repeated-triple')
+    assert len(first['tasks'])==9 and len(first['skipped'])==1
+    assert gen(pg,a,sid,req,'repeated-triple')==first
+    opid=UUID(first['tasks'][0]['operation_id']); tid=UUID(first['tasks'][0]['id'])
+    with pg.begin() as db:
+        assert s.one(db,m.operation,opid)['allow_repeated_materials'] is True
+        details=s.detail(db,tid)
+        assert [(x['name_display'],x['quantity']) for x in details['materials']]==[('Bourbon',3)]
+        assert details['task_id'] is None
+        dest=s.create_allocation(db,a,'repeat-dest',sid,dict(prefix='B',umi_left='5',umi_right='6'))
+        # Cross-gripper repeats copy exact quantities and preserve material identity.
+        copied=s.repeat_on_gripper(db,a,'copy-quantity',s.one(db,m.task,tid),dest,{})
+        assert copied['materials'][0]['quantity']==3
+        assert copied['signature']==details['signature']
+    saved=p|{'operation_id':opid,'materials':['good day','bourbon','OREO']}
+    duplicate=gen(pg,a,sid,saved,'repeated-saved')
+    assert not duplicate['tasks'] and len(duplicate['skipped'])==10
+    other=gen(pg,b,sid,req,'repeated-other')
+    assert len(other['tasks'])==10
+    with pg.begin() as db:
+        s.delete_tasks(db,a,'repeated-delete',sid,[tid])
+    regenerated=gen(pg,a,sid,saved,'repeated-regenerate')
+    assert len(regenerated['tasks'])==1 and len(regenerated['skipped'])==9
+    selected=UUID(regenerated['tasks'][0]['id'])
+    started=cmd(pg,a,selected,'start',{'allocated_seconds':60},'repeated-start')
+    done=cmd(pg,a,selected,'complete',{},'repeated-complete',UUID(started['attempts'][0]['id']))
+    assert done['task_id']=='A-01' and done['materials'][0]['quantity']==3
+    with pg.begin() as db:
+        from app import history
+        assert history.history_detail(db,a,selected)['materials'][0]['quantity']==3
+    assert len(gen(pg,a,sid,saved,'repeated-completed')['skipped'])==10

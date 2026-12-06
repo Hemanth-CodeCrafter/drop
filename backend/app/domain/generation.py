@@ -4,7 +4,8 @@ only through `existing_keys`, for duplicate detection."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from itertools import combinations, product
+from itertools import combinations, combinations_with_replacement, product
+from collections import Counter
 from math import comb, prod
 import json
 
@@ -25,6 +26,7 @@ class OperationSpec:
     group_size: int = 2               # used when pattern == group
     role_keys: tuple[str, ...] = ()   # ordered, used when pattern == roles
     title_template: str = "{operation} {materials}"  # {operation} {materials} {workstation} + {<role_key>}
+    allow_repeated_materials: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,9 +112,13 @@ def _signature(pattern: str, items: tuple[tuple[str | None, str], ...]) -> str:
 
 
 def _body(op: OperationSpec, items: tuple[tuple[str | None, str], ...], workstation: str) -> str:
+    names = [n for _, n in items]
+    counts = Counter(names)
+    if op.pattern == GROUP and any(q > 1 for q in counts.values()):
+        names = [f"{q} × {n}" for n, q in counts.items()]
     fields: dict[str, str] = {
         "operation": op.name,
-        "materials": join_names([n for _, n in items]),
+        "materials": join_names(names),
         "workstation": workstation,
     }
     for role, name in items:
@@ -142,6 +148,8 @@ def generate(req: GenerationRequest, existing_keys: frozenset | set = frozenset(
     collapsed: list[str] = []
     combos: list[tuple[tuple[str | None, str], ...]] = []
 
+    if op.allow_repeated_materials and (op.pattern != GROUP or op.group_size not in (2, 3)):
+        raise DomainError(INVALID_GENERATION_REQUEST, "Repeated materials require two- or three-item combinations")
     if op.pattern in (SINGLE, GROUP):
         names, collapsed = _dedupe(req.materials)
         if len(names) > MAX_MATERIALS:
@@ -149,11 +157,13 @@ def generate(req: GenerationRequest, existing_keys: frozenset | set = frozenset(
         k = 1 if op.pattern == SINGLE else op.group_size
         if op.pattern == GROUP and k < 2:
             raise DomainError(INVALID_GENERATION_REQUEST, "Group size must be at least 2")
-        if len(names) < k:
-            raise DomainError(INVALID_GENERATION_REQUEST, f"Need at least {k} distinct materials")
-        if comb(len(names), k) > MAX_TASKS:
+        if not names or (not op.allow_repeated_materials and len(names) < k):
+            raise DomainError(INVALID_GENERATION_REQUEST, "Need at least one material" if op.allow_repeated_materials else f"Need at least {k} distinct materials")
+        candidate_count = comb(len(names) + k - 1, k) if op.allow_repeated_materials else comb(len(names), k)
+        if candidate_count > MAX_TASKS:
             raise DomainError(INVALID_GENERATION_REQUEST, "Too many combinations")
-        combos = [tuple((None, n) for n in c) for c in combinations(names, k)]
+        combine = combinations_with_replacement if op.allow_repeated_materials else combinations
+        combos = [tuple((None, n) for n in c) for c in combine(names, k)]
     elif op.pattern == ROLES:
         if not op.role_keys or len(set(op.role_keys)) != len(op.role_keys):
             raise DomainError(INVALID_GENERATION_REQUEST, "Operation declares no roles")

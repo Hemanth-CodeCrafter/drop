@@ -404,6 +404,20 @@ def test_dynamic_generation_and_equipment(browser, world):
         expect(page.get_by_role('heading',name='Preview: 0 new · 1 duplicates')).to_be_visible(timeout=15000)
         tasks=request(user,'GET',f'/sessions/{world.sid}/tasks?allocation_id={allocation["id"]}')
         assert len(tasks)==19 and all(t['task_seq'] is None and t['status']=='pending' for t in tasks)
+        # Enabling repetition extends a previously saved distinct triple preset.
+        page.get_by_label('Allow repeated materials').check()
+        page.locator('#gen-materials').fill('A\nB\nC')
+        page.get_by_role('button',name='Save workspace & preview tasks').click()
+        expect(page.get_by_role('heading',name='Preview: 9 new · 1 duplicates')).to_be_visible(timeout=15000)
+        expect(page.get_by_text('STACKING 3 × A ON THE COUNTER E2E',exact=True)).to_be_visible()
+        confirm_generation(page,9,1)
+        repeated_presets=request(user,'GET','/catalogue')['operation']
+        repeated=next(o for o in repeated_presets if o['name']=='Stacking' and o['group_size']==3 and o['allow_repeated_materials'])
+        page.locator('#gen-op').select_option(repeated['id'])
+        expect(page.get_by_label('Allow repeated materials')).to_be_checked()
+        page.locator('#gen-materials').fill('A')
+        page.get_by_role('button',name='Save workspace & preview tasks').click()
+        expect(page.get_by_role('heading',name='Preview: 0 new · 1 duplicates')).to_be_visible(timeout=15000)
         # Recall after reload: only physical identifiers are copied, never prefix/counter.
         page.reload(); workspace(page,world)
         page.get_by_text('Register new equipment', exact=True).click()
