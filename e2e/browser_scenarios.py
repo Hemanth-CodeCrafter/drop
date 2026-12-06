@@ -598,7 +598,7 @@ def test_equipment_history_and_session_isolation(browser, world):
         accept_dialog(delete_page,'Release selection')
         expect(delete_page.get_by_role('button',name='Pick task',exact=True)).to_be_visible()
         assert task(world,unused)['attempts']==[]
-        accept_dialog(delete_page,'Delete unstarted task')
+        accept_dialog(delete_page,'Delete uncompleted task')
         expect(delete_page.get_by_text('Equipment prefix A · deleted',exact=True)).to_be_visible()
         assert task(world,unused)['status']=='deleted' and task(world,unused)['task_id'] is None
         # Leave another Pending task behind before the next working session.

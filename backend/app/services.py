@@ -52,6 +52,8 @@ def authorize_replay(db,actor,scope,payload):
         permit(db,actor,'allocate_equipment',ident); return
     if action == 'resolve_workspace':
         permit(db,actor,'generate',ident); return
+    if action=='delete_tasks':
+        permit(db,actor,'delete_pending',ident); return
     if action in ('generate','close','reopen'):
         permit(db,actor,action if action=='generate' else action+'_session',ident); return
     if action in ('history_correct','history_recover'):
@@ -170,7 +172,9 @@ def create_allocation(db,actor,key,sid,p):
     session=one(db,m.work_session,sid,True); permit(db,actor,'allocate_equipment',sid)
     if session['status']!='open': fail('SESSION_CLOSED','Session is closed')
     values=equipment_values(p); check_equipment_conflicts(db,sid,values)
-    result=add(db,m.allocation,session_id=sid,**values)
+    start=p.get('starting_task_number')
+    if start is not None and (type(start) is not int or not 1<=start<=999999): fail('INVALID_REQUEST','Starting task number must be an integer from 1 to 999999')
+    result=add(db,m.allocation,session_id=sid,next_task_seq=start if start is not None else 1,**values)
     audit(db,actor,key,'allocate',m.allocation,result['id'],None,result); return result
 
 def edit_allocation(db,actor,key,sid,gid,p):
@@ -216,10 +220,10 @@ def operation_spec(db, p):
     roles=tuple(db.scalars(select(m.role.c.role_key).where(m.role.c.operation_id==op['id']).order_by(m.role.c.position)))
     return g.OperationSpec(op['code'],op['name'],op['pattern'],op['group_size'] or 2,roles,op['title_template'])
 
-def matching_tasks(db,sid,allocation_id,environment_id,workstation_id,operation_name):
+def matching_tasks(db,sid,allocation_id,environment_id,workstation_id,operation_name,generated_by):
     # Session row lock held by every generation / cross-equipment repeat writer.
     # Include inactive presets: historical tasks still protect against duplicates.
-    q=select(m.task.c.signature,m.operation.c.name).join(m.operation,m.operation.c.id==m.task.c.operation_id).where(m.task.c.session_id==sid,m.task.c.allocation_id==allocation_id,m.task.c.environment_id==environment_id,m.task.c.workstation_id==workstation_id,m.task.c.status!='deleted')
+    q=select(m.task.c.signature,m.operation.c.name).join(m.operation,m.operation.c.id==m.task.c.operation_id).where(m.task.c.session_id==sid,m.task.c.allocation_id==allocation_id,m.task.c.environment_id==environment_id,m.task.c.workstation_id==workstation_id,m.task.c.generated_by==generated_by,m.task.c.status!='deleted')
     return [r['signature'] for r in rows(db,q) if normalize_name(r['name'])==normalize_name(operation_name)]
 
 def save_operation(db,actor,key,p,spec):
@@ -249,7 +253,7 @@ def generation_plan(db,actor,sid,p,lock=False):
     if not env['active'] or (station and (not station['active'] or station['environment_id']!=env['id'])): fail('INVALID_GENERATION_REQUEST','Invalid or inactive catalogue selection')
     spec=operation_spec(db,p)
     if (spec.pattern==g.ROLES and p.get('materials')) or (spec.pattern!=g.ROLES and p.get('role_materials')): fail('INVALID_GENERATION_REQUEST','Input does not match operation pattern')
-    existing={signature_key(sig) for sig in matching_tasks(db,sid,p['allocation_id'],env['id'],p.get('workstation_id'),spec.name)}
+    existing={signature_key(sig) for sig in matching_tasks(db,sid,p['allocation_id'],env['id'],p.get('workstation_id'),spec.name,actor['id'])}
     req=g.GenerationRequest(spec,str(env['id']),str(station['id']) if station else None,station['name'] if station else '',tuple(p.get('materials',[])),{k:tuple(v) for k,v in p.get('role_materials',{}).items()})
     planned=g.generate(req)
     return g.GenerationResult([t for t in planned.created if signature_key(t.signature) not in existing],[g.SkippedTask(t,'ALREADY_EXISTS') for t in planned.created if signature_key(t.signature) in existing],planned.collapsed_inputs)
@@ -268,7 +272,7 @@ def generate_batch(db,actor,key,sid,p):
     task_rows=[]; material_rows=[]
     for t in result.created:
         tid=uuid4()
-        task_rows.append(dict(id=tid,session_id=sid,allocation_id=p['allocation_id'],batch_id=b['id'],environment_id=p['environment_id'],workstation_id=p.get('workstation_id'),operation_id=p['operation_id'],title_body=t.title_body.upper(),signature=t.signature,signature_hash=sha256(t.signature.encode()).hexdigest()))
+        task_rows.append(dict(id=tid,session_id=sid,allocation_id=p['allocation_id'],batch_id=b['id'],generated_by=actor['id'],environment_id=p['environment_id'],workstation_id=p.get('workstation_id'),operation_id=p['operation_id'],title_body=t.title_body.upper(),signature=t.signature,signature_hash=sha256(t.signature.encode()).hexdigest()))
         material_rows.extend(dict(task_id=tid,position=pos,role_key=r,name_display=n,name_normalized=normalize_name(n)) for pos,(r,n) in enumerate(t.materials,1))
     tasks=[]
     if task_rows:
@@ -290,13 +294,13 @@ def repeat_on_gripper(db,actor,key,source,allocation,p):
     station=one(db,m.workstation,source['workstation_id']) if source['workstation_id'] else None
     if not env['active'] or not op['active'] or (station and not station['active']):
         fail('INVALID_GENERATION_REQUEST','Cannot repeat using inactive catalogue entries')
-    existing=signature_key(source['signature']) in {signature_key(sig) for sig in matching_tasks(db,source['session_id'],allocation['id'],source['environment_id'],source['workstation_id'],op['name'])}
+    existing=signature_key(source['signature']) in {signature_key(sig) for sig in matching_tasks(db,source['session_id'],allocation['id'],source['environment_id'],source['workstation_id'],op['name'],actor['id'])}
     if existing: fail('DUPLICATE_GENERATION','Matching task already exists for destination gripper; open that task instead')
     materials=rows(db,select(m.material).where(m.material.c.task_id==source['id']).order_by(m.material.c.position))
     if not materials: fail('INVALID_GENERATION_REQUEST','Source task has no recorded materials')
     context={k:source[k] for k in ('session_id','environment_id','workstation_id','operation_id')}|{'allocation_id':allocation['id']}
     b=add(db,m.batch,**context,requested_by=actor['id'],request_key=key,created_count=1,skipped_count=0)
-    new=add(db,m.task,**context,batch_id=b['id'],title_body=source['title_body'].upper(),signature=source['signature'],signature_hash=source['signature_hash'])
+    new=add(db,m.task,**context,batch_id=b['id'],generated_by=actor['id'],title_body=source['title_body'].upper(),signature=source['signature'],signature_hash=source['signature_hash'])
     for item in materials:
         values={k:item[k] for k in ('position','role_key','name_display','name_normalized')}
         db.execute(insert(m.batch_input).values(batch_id=b['id'],**values))
@@ -394,7 +398,7 @@ def detail(db,tid,actor=None):
                and (not occupied or (actor is not None and occupied['actor_id']==actor['id']))
                and session_open)
     provisional=task_code(allocation['prefix'],allocation['next_task_seq']) if owned and t['task_seq'] is None else None
-    return {**t,'session_open':session_open,'selection_id':owned['id'] if owned else None,'selected_by_me':bool(owned),'provisional_task_id':provisional,'provisional_title':display_title(t['title_body'],allocation['prefix'],allocation['next_task_seq']) if provisional else None,'available_to_pick':available,'gripper_allocation':allocation,'task_id':task_code(t['task_prefix'],t['task_seq']) if t['task_seq'] else None,'title':display_title(t['title_body'],t['task_prefix'],t['task_seq']),'time_slot':time_slot(t['first_started_at']) if t['first_started_at'] else None,'materials':rows(db,select(m.material).where(m.material.c.task_id==tid).order_by(m.material.c.position)),'attempts':at,'effective_attempt_number':effective.number if effective else None,'server_time':now(db)}
+    return {**t,'can_delete':session_open and not selected and t['status'] in (w.PENDING,w.INCOMPLETE) and t['task_seq'] is None and all(a['state']==w.A_ABORTED for a in at),'session_open':session_open,'selection_id':owned['id'] if owned else None,'selected_by_me':bool(owned),'provisional_task_id':provisional,'provisional_title':display_title(t['title_body'],allocation['prefix'],allocation['next_task_seq']) if provisional else None,'available_to_pick':available,'gripper_allocation':allocation,'task_id':task_code(t['task_prefix'],t['task_seq']) if t['task_seq'] else None,'title':display_title(t['title_body'],t['task_prefix'],t['task_seq']),'time_slot':time_slot(t['first_started_at']) if t['first_started_at'] else None,'materials':rows(db,select(m.material).where(m.material.c.task_id==tid).order_by(m.material.c.position)),'attempts':at,'effective_attempt_number':effective.number if effective else None,'server_time':now(db)}
 def views(at): return [w.AttemptView(a['attempt_number'],a['state'],a['invalid']) for a in at]
 def task_command(db,actor,key,tid,action,p,attempt_id=None):
     execution_lock(db)
@@ -470,7 +474,7 @@ def task_command(db,actor,key,tid,action,p,attempt_id=None):
             device=add(db,m.device,attempt_id=a['id'],**{field:allocation[field] for field in ('umi_left','umi_right','trinet','sd_cards')})
             audit(db,actor,key,'record_device',m.device,a['id'],None,device)
     elif action=='delete':
-        release_selection(db,actor,key,selection_for_task(db,tid),'Task deleted')
+        validate_deletion(t,opened,selection_for_task(db,tid),at)
         new=change(db,m.task,tid,status=w.delete(t['status']),deleted_at=now(db))
     elif action=='void':
         release_selection(db,actor,key,selection_for_task(db,tid),'Task voided')
@@ -479,3 +483,28 @@ def task_command(db,actor,key,tid,action,p,attempt_id=None):
     audit(db,actor,key,action,m.task,tid,t,new,reason)
     if a: audit(db,actor,key,action,m.attempt,a['id'],before_a,a,reason)
     return detail(db,tid,actor)
+
+
+def validate_deletion(t,opened,selected,attempts):
+    if not opened: fail('SESSION_CLOSED','Session is closed')
+    if selected: fail('EQUIPMENT_BUSY','Release the selected task before deleting it')
+    w.delete(t['status'])
+    if t['task_seq'] is not None or any(a['state']!=w.A_ABORTED for a in attempts):
+        fail('INVALID_STATE_TRANSITION','Completed or active attempts cannot be deleted')
+
+
+def delete_tasks(db,actor,key,sid,ids):
+    """All-or-nothing deletion of a bounded selection from one session."""
+    if not ids or len(ids)>50 or len(ids)!=len(set(ids)): fail('INVALID_REQUEST','Select 1 to 50 distinct tasks')
+    execution_lock(db)
+    session=one(db,m.work_session,sid,True)
+    permit(db,actor,'delete_pending',sid)
+    tasks=rows(db,select(m.task).where(m.task.c.id.in_(ids),m.task.c.session_id==sid).order_by(m.task.c.id).with_for_update())
+    if len(tasks)!=len(ids): fail('NOT_FOUND','A selected task is not in this session')
+    selections={x['task_id'] for x in rows(db,select(m.selection).where(m.selection.c.task_id.in_(ids)))}
+    attempts={tid:[] for tid in ids}
+    for a in rows(db,select(m.attempt).where(m.attempt.c.task_id.in_(ids))): attempts[a['task_id']].append(a)
+    for t in tasks: validate_deletion(t,session['status']=='open',t['id'] in selections,attempts[t['id']])
+    updated={t['id']:t for t in rows(db,update(m.task).where(m.task.c.id.in_(ids)).values(status=w.DELETED,deleted_at=func.clock_timestamp()).returning(m.task))}
+    db.execute(insert(m.audit),[dict(actor_id=actor['id'],action='delete',entity_type=m.task.name,entity_id=t['id'],old_state=jsonable_encoder(t),new_state=jsonable_encoder(updated[t['id']]),reason=None,request_id=str(uuid4()),idempotency_key=key) for t in tasks])
+    return {'deleted_ids':ids,'deleted_count':len(ids)}

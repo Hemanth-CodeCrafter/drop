@@ -38,6 +38,7 @@ export function createApi(base:string,getToken:()=>Promise<string|null>,transpor
   finishAttempt:(aid:string,selectionId:string,key:string)=>post<TaskDetail>(`/attempts/${id(aid)}/finish`,key,{selection_id:selectionId}),
   completeAttempt:(aid:string,selectionId:string,cycles:number,capturedMinutes:number,key:string)=>post<TaskDetail>(`/attempts/${id(aid)}/complete`,key,{selection_id:selectionId,cycles,captured_minutes:capturedMinutes}),
   retakeTask:(tid:string,allocationId:string,expectedLast:number,key:string)=>post<TaskDetail>(`/tasks/${id(tid)}/retake`,key,{allocation_id:allocationId,expected_last:expectedLast}),
+  deleteTasks:(sid:string,task_ids:string[],key:string)=>post<{deleted_ids:string[];deleted_count:number}>(`/sessions/${id(sid)}/tasks/delete`,key,{task_ids}),
   deleteTask:(tid:string,key:string)=>request<TaskDetail>(`/tasks/${id(tid)}`,undefined,'DELETE',key),
   pickTask:(tid:string,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/pick`,signal,'POST',key),
   leaveTask:(tid:string,selectionId:string,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/leave`,signal,'POST',key,{selection_id:selectionId}),

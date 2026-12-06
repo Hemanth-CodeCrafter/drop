@@ -2,7 +2,7 @@ import {describe,it,expect,vi} from 'vitest';
 import {createApi} from '../src/api/client';
 import type {SiteCatalogue,Gripper,EquipmentEditInput} from '../src/api/types';
 import {workspaceNames,workspaceNameError,workstationSuggestions} from '../src/features/generation-utils';
-import {configurationFields,equipmentSnapshot,equipmentInput} from '../src/features/dashboard-utils';
+import {configurationFields,equipmentSnapshot,equipmentInput,startingTaskNumber} from '../src/features/dashboard-utils';
 const cat:SiteCatalogue={environment:[{id:'e1',name:'Kitchen',active:true},{id:'e2',name:'Bedroom',active:true},{id:'e3',name:'Unused',active:false}],workstation:[{id:'w1',environment_id:'e1',name:'Counter',active:true},{id:'w2',environment_id:'e2',name:'Bed',active:true},{id:'w3',environment_id:'e1',name:'Old table',active:false}],shift:[]};
 const allocation:Gripper={id:'a',session_id:'s',prefix:'A',umi_left:'31',umi_right:'32',trinet:'113',sd_cards:['21','E4'],next_task_seq:21};
 
@@ -17,3 +17,5 @@ describe('Phase 3E.1 workspace and equipment',()=>{
  it('sends a component replacement with expected state, reason and retry key',async()=>{const f=vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({...allocation,umi_right:'45'})));const body:EquipmentEditInput={...equipmentInput('A','31','45','113','E4'),expected:equipmentSnapshot(allocation),reason:'Hardware replacement'};await createApi('https://api.example.com',async()=> 't',f).editEquipment('s','a',body,'edit-key');expect(f).toHaveBeenCalledWith('https://api.example.com/api/v1/sessions/s/grippers/a/edit',expect.objectContaining({method:'POST',body:JSON.stringify(body),headers:expect.objectContaining({'Idempotency-Key':'edit-key'})}))});
  it('requires a key for new workspace or equipment edits',async()=>{const f=vi.fn<typeof fetch>();const api=createApi('https://api.example.com',async()=> 't',f);await expect(api.resolveWorkspace('s',workspaceNames('Kitchen','Table'),'')).rejects.toMatchObject({code:'INVALID_REQUEST'});await expect(api.editEquipment('s','a',{...equipmentInput('A','31','45','113','E4'),expected:equipmentSnapshot(allocation),reason:'Replacement'},'')).rejects.toMatchObject({code:'INVALID_REQUEST'});expect(f).not.toHaveBeenCalled()});
 });
+
+it('validates optional handover number',()=>{expect(startingTaskNumber('')).toBeUndefined();expect(startingTaskNumber('25')).toBe(25);for(const x of ['0','-1','1.5','1e2','1000000'])expect(()=>startingTaskNumber(x)).toThrow()});

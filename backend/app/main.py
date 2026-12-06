@@ -130,6 +130,9 @@ class AllocationInput(Input):
     umi_right:Name
     trinet:Name|None=None
     sd_cards:list[Name]|None=Field(default=None,max_length=30)
+    starting_task_number:int|None=Field(default=None,ge=1,le=999999,strict=True)
+class DeleteTasks(Input):
+    task_ids:list[UUID]=Field(min_length=1,max_length=50)
 class Reason(Input): reason:str=Field(min_length=1,max_length=2000)
 class Device(Input):
     umi_left:Name|None=None
@@ -215,7 +218,9 @@ def grippers(sid:UUID,db:DB,actor:Actor):
     s.read_session(db,actor,sid); return s.rows(db,select(m.allocation).where(m.allocation.c.session_id==sid).order_by(m.allocation.c.prefix))
 @app.post('/api/v1/sessions/{sid}/grippers')
 def create_gripper(sid:UUID,p:AllocationInput,db:DB,actor:Actor,key:Key):
-    data=p.model_dump(); return s.command(db,actor,key,['allocate',sid],data,lambda:s.create_allocation(db,actor,key,sid,data))
+    data=p.model_dump()
+    if data['starting_task_number'] is None: data.pop('starting_task_number')
+    return s.command(db,actor,key,['allocate',sid],data,lambda:s.create_allocation(db,actor,key,sid,data))
 @app.post('/api/v1/sessions/{sid}/workspace')
 def resolve_workspace(sid:UUID,p:WorkspaceInput,db:DB,actor:Actor,key:Key):
     data=p.model_dump(); return s.command(db,actor,key,['resolve_workspace',sid],data,lambda:d.resolve_workspace(db,actor,key,sid,data))
@@ -240,7 +245,15 @@ def tasks(sid:UUID,db:DB,actor:Actor,limit:int=Query(100,ge=1,le=200),offset:int
         try: check_text(search)
         except ValueError: raise HTTPException(422,'Invalid search text')
     q=d.task_query(db,actor,sid,allocation_id,status,search,environment_id,workstation_id)
+    if status is None: q=q.where(m.task.c.status!='deleted')
+    selected=select(m.selection.c.id).where(m.selection.c.task_id==m.task.c.id).exists()
+    bad_attempt=select(m.attempt.c.id).where(m.attempt.c.task_id==m.task.c.id,m.attempt.c.state!='aborted').exists()
+    generator_name=select(m.user.c.display_name).where(m.user.c.id==m.task.c.generated_by).scalar_subquery()
+    q=q.add_columns(generator_name.label('generator_name'),(m.task.c.status.in_(['pending','incomplete']) & m.task.c.task_seq.is_(None) & ~selected & ~bad_attempt).label('can_delete'))
     return s.rows(db,q.order_by(m.task.c.allocation_id,m.task.c.task_seq.asc().nulls_last(),m.task.c.id).limit(limit).offset(offset))
+@app.post('/api/v1/sessions/{sid}/tasks/delete')
+def delete_selected(sid:UUID,p:DeleteTasks,db:DB,actor:Actor,key:Key):
+    data=p.model_dump(); return s.command(db,actor,key,['delete_tasks',sid],data,lambda:s.delete_tasks(db,actor,key,sid,p.task_ids))
 @app.get('/api/v1/tasks/{tid}')
 def task(tid:UUID,db:DB,actor:Actor):
     t=s.one(db,m.task,tid); s.read_session(db,actor,t['session_id'])
