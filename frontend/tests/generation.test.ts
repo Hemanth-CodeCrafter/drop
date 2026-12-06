@@ -35,3 +35,26 @@ describe('workstation-aware titles',()=>{
  });
  it('escapes literal category braces',()=>expect(subjectTitleTemplate('Boxes {small}',true)).toBe('{operation} THE Boxes {{small}} ON THE {workstation} USING {materials}'));
 });
+
+describe('Three-material combinations',()=>{
+ it('sends size three for custom triples but preserves legacy pair payload',()=>{
+  const triple=customInput('a','e','ws','Stacking','group',[],'','Red\nBlue\nGreen',{},3);
+  const pair=customInput('a','e','ws','Stacking','group',[],'','Red\nBlue',{});
+  expect(triple.custom_operation?.group_size).toBe(3);
+  expect(triple.custom_operation?.pattern).toBe('group');
+  expect(pair.custom_operation).not.toHaveProperty('group_size');
+  expect(customError(triple)).toBeNull();
+ });
+ it('requires three distinct normalized names',()=>{
+  const triple=customInput('a','e','','Stacking','group',[],'','Red\nＲＥＤ\nBlue',{},3);
+  expect(customError(triple)).toContain('3 distinct');
+ });
+ it('uses the stored size for an existing triple preset',()=>{
+  const preset={...group,group_size:3};
+  const request=generationInput('a','e','',preset,[],'A\nB\nC',{});
+  expect(request.operation_id).toBe(preset.id);
+  expect(request.custom_operation).toBeUndefined();
+  expect(inputError(request,preset)).toBeNull();
+  expect(inputError({...request,materials:['A','B']},preset)).toContain('3 distinct');
+ });
+});

@@ -20,6 +20,10 @@ def custom_spec(data):
         invalid('Enter a task type (1–200 characters)')
     if pattern not in (SINGLE, GROUP, ROLES):
         invalid('Unknown generation pattern')
+    group_size = data.get('group_size')
+    if group_size is not None and (pattern != GROUP or type(group_size) is not int or group_size not in (2, 3)):
+        invalid('Custom combinations support exactly two or three materials')
+    group_size = group_size if group_size is not None else 2
     reserved = {'operation', 'materials', 'workstation'}
     if pattern == ROLES:
         if not 2 <= len(roles) <= 30 or len(set(roles)) != len(roles) or any(r in reserved or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', r) for r in roles):
@@ -40,8 +44,12 @@ def custom_spec(data):
             raise ValueError()
     except ValueError:
         invalid('Title must include {operation} and {materials} or every named role; only supported placeholders are allowed')
-    key = json.dumps([normalize_name(name), pattern, roles, template], ensure_ascii=False, separators=(',', ':'))
-    return OperationSpec('CUSTOM_' + sha256(key.encode()).hexdigest(), name, pattern, 2, roles, template)
+    # Preserve existing preset codes for legacy single/pair/role operations.
+    identity = [normalize_name(name), pattern, roles, template]
+    if pattern == GROUP and group_size != 2:
+        identity.append(group_size)
+    key = json.dumps(identity, ensure_ascii=False, separators=(',', ':'))
+    return OperationSpec('CUSTOM_' + sha256(key.encode()).hexdigest(), name, pattern, group_size, roles, template)
 
 
 def signature_key(signature):

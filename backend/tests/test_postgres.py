@@ -106,7 +106,9 @@ def test_generation_and_retry(pg,setup):
 def test_concurrent_generation(pg,setup):
     a,b,sid,p=setup
     x,y=race(lambda:gen(pg,a,sid,p,'g'),lambda:gen(pg,b,sid,p,'g'))
-    assert sorted([len(x['tasks']),len(y['tasks'])])==[0,2]
+    assert sorted([len(x['tasks']),len(y['tasks'])])==[2,2]
+    assert len(gen(pg,a,sid,p,'again')['skipped'])==2
+    assert len(gen(pg,b,sid,p,'again')['skipped'])==2
 def test_start_and_retake(pg,setup):
     a,b,sid,p=setup
     from uuid import UUID
@@ -329,11 +331,13 @@ def test_authenticated_api_lifecycle(pg,setup,signed_tokens,monkeypatch):
 
 def test_migration_preserves_existing_task(pg):
     with pg.begin() as db:
-        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0007_execution_finish'
+        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0008_shift_handover'
         tid=db.scalar(select(m.task.c.id).join(m.batch,m.batch.c.id==m.task.c.batch_id).join(m.user,m.user.c.id==m.batch.c.requested_by).where(m.user.c.operator_code=='migration-baseline'))
         task=s.detail(db,tid)
         assert task['task_id']=='A-01' and task['status']=='completed' and task['title_body']=='Sorting Cup'
         assert task['attempts'][0]['cycles']==5 and task['effective_attempt_number']==1
+        original=s.one(db,m.batch,task['batch_id'])
+        assert task['generated_by']==original['requested_by']
 
 def test_database_rejects_context_mismatch(pg,setup):
     from sqlalchemy import update
@@ -417,7 +421,18 @@ def test_gripper_independent_sequences_and_operator_switch(pg,setup):
     assert third['attempts'][0]['performer_id']==str(a['id'])
     done=cmd(pg,a,tb2,'complete',{'captured_minutes':3},'cb2',UUID(third['attempts'][0]['id']))
     assert done['attempts'][0]['device']['umi_left']=='3'
-    with pytest.raises(DomainError): cmd(pg,a,ta,'retake',{'expected_last':1,'allocation_id':other['id']},'wrong-r')
+    # B's generation does not block A, even when A performed B's second task.
+    request={'expected_last':1,'allocation_id':other['id']}
+    repeated=cmd(pg,a,ta,'retake',request,'repeat-as-a')
+    assert repeated['status']=='pending' and repeated['task_id'] is None
+    assert repeated['attempts']==[] and repeated['generated_by']==str(a['id'])
+    assert repeated['allocation_id']==str(other['id']) and repeated['repeat_source_task_id']==str(ta)
+    with pg.begin() as db:
+        assert s.one(db,m.task,ta)['status']=='completed'
+        assert s.one(db,m.allocation,other['id'])['next_task_seq']==3
+    # A cannot generate that same repeat a second time.
+    with pytest.raises(DomainError) as err: cmd(pg,a,ta,'retake',request,'wrong-r')
+    assert err.value.code=='DUPLICATE_GENERATION'
     ready=cmd(pg,a,ta,'retake',{'expected_last':1},'r'); assert ready['task_id']=='A-01'
     with pytest.raises(DomainError): cmd(pg,a,ta,'start',{'allocation_id':other['id']},'wrong-s')
     retake=cmd(pg,a,ta,'start',{},'rs'); assert retake['task_id']=='A-01' and len(retake['attempts'])==2
@@ -884,8 +899,9 @@ def test_dynamic_concurrent_presets_do_not_duplicate(pg,setup):
     other=p|{'custom_operation':{'name':' PACKING ','pattern':'single','title_template':'{operation} THE {materials}'}}
     results=race(lambda:gen(pg,a,sid,p,'race-a'),lambda:gen(pg,b,sid,other,'race-b'))
     assert all(isinstance(r,dict) for r in results)
-    assert sum(len(r['tasks']) for r in results)==1
-    assert sum(len(r['skipped']) for r in results)==1
+    assert sum(len(r['tasks']) for r in results)==2
+    assert sum(len(r['skipped']) for r in results)==0
+    assert len(gen(pg,a,sid,other,'race-again')['skipped'])==1
 
 
 def test_dynamic_repeat_cannot_bypass_name_duplicate(pg,setup):
@@ -1500,3 +1516,62 @@ def test_local_pilot_registration_enrollment_and_isolation(pg,setup,monkeypatch,
     assert request('POST',path,regular,json=payload).status_code==403
     monkeypatch.delenv('DROP_LOCAL_PILOT')
     assert request('GET','/api/v1/me',h).status_code==404
+
+
+def test_handover_start_number_and_bulk_delete(pg,setup):
+    a,b,sid,p=setup
+    with pg.begin() as db:
+        allocation=s.create_allocation(db,a,'handover',sid,dict(prefix='B',umi_left='3',umi_right='4',starting_task_number=25))
+    assert allocation['next_task_seq']==25
+    req=p|{'allocation_id':allocation['id']}
+    tasks=gen(pg,a,sid,req,'handover-generation')['tasks']
+    ids=[UUID(t['id']) for t in tasks]
+    started=cmd(pg,a,ids[0],'start',{'allocated_seconds':60},'handover-start')
+    assert started['provisional_task_id']=='B-25'
+    cmd(pg,a,ids[0],'abort',{'reason':'test'},'handover-abort',UUID(started['attempts'][0]['id']))
+    with pg.begin() as db:
+        result=s.delete_tasks(db,a,'handover-delete',sid,ids)
+        assert result['deleted_count']==2
+        assert s.one(db,m.allocation,allocation['id'])['next_task_seq']==25
+        assert db.scalar(select(func.count()).select_from(m.attempt).where(m.attempt.c.task_id==ids[0]))==1
+    assert len(gen(pg,a,sid,req,'handover-regenerate')['tasks'])==2
+
+
+def test_three_material_generation_saved_preset_operator_scope_and_deletion(pg,setup):
+    a,b,sid,p=setup
+    p={k:v for k,v in p.items() if k!='operation_id'}
+    custom={'name':'Stacking','pattern':'group','group_size':3}
+    req=p|{'custom_operation':custom,'materials':['Red','Blue','Green','Yellow']}
+    with pg.begin() as db:
+        before=db.scalar(select(func.count()).select_from(m.operation))
+        assert len(s.generation_plan(db,a,sid,req).created)==4
+        assert db.scalar(select(func.count()).select_from(m.operation))==before
+    first=gen(pg,a,sid,req,'triple-first')
+    assert len(first['tasks'])==4 and not first['skipped']
+    assert gen(pg,a,sid,req,'triple-first')==first
+    opid=UUID(first['tasks'][0]['operation_id'])
+    tid=UUID(first['tasks'][0]['id'])
+    with pg.begin() as db:
+        assert s.one(db,m.operation,opid)['group_size']==3
+        assert len(s.detail(db,tid)['materials'])==3
+        assert s.one(db,m.allocation,p['allocation_id'])['next_task_seq']==1
+    saved=p|{'operation_id':opid,'materials':['yellow','green','blue','red']}
+    duplicate=gen(pg,a,sid,saved,'triple-saved')
+    assert not duplicate['tasks'] and len(duplicate['skipped'])==4
+    variant=req|{'custom_operation':custom|{'title_template':'{operation} WITH {materials}'}}
+    assert len(gen(pg,a,sid,variant,'triple-variant')['skipped'])==4
+    other=gen(pg,b,sid,req,'triple-other-operator')
+    assert len(other['tasks'])==4 and not other['skipped']
+    pair=gen(pg,a,sid,req|{'custom_operation':{'name':'Stacking','pattern':'group'}},'triple-pair')
+    assert len(pair['tasks'])==6 and not pair['skipped']
+    with pg.begin() as db:
+        assert s.one(db,m.operation,UUID(pair['tasks'][0]['operation_id']))['group_size']==2
+        s.delete_tasks(db,a,'triple-delete',sid,[tid])
+    regenerated=gen(pg,a,sid,saved,'triple-regenerate')
+    assert len(regenerated['tasks'])==1 and len(regenerated['skipped'])==3
+    selected=UUID(regenerated['tasks'][0]['id'])
+    started=cmd(pg,a,selected,'start',{'allocated_seconds':60},'triple-start')
+    assert started['provisional_task_id']=='A-01' and started['task_id'] is None
+    done=cmd(pg,a,selected,'complete',{},'triple-complete',UUID(started['attempts'][0]['id']))
+    assert done['task_id']=='A-01' and len(done['materials'])==3
+    assert len(gen(pg,a,sid,saved,'triple-completed-duplicate')['skipped'])==4
