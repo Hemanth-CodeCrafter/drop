@@ -1,5 +1,18 @@
 # DROP changelog
 
+## Phase 3J — confirmation recovery
+
+- Keep the submitted generation request and its idempotency key until confirmation returns. After reload, **Retry confirmation** sends the original batch request.
+- Recover a recording result from the server after reload. If it is still awaiting confirmation, **Retry completion** uses the original captured minutes, cycles, and idempotency key for that attempt and selection.
+- Browser tests interrupt requests before delivery and after the server has committed. They check task UUIDs, exact retries, recording values, and the counter. No database migration is required.
+
+## Phase 3J — workspace recovery
+
+- Restore working date, site, shift, session, and equipment in the same browser for the same operator and deployment. The API validates session access by ID independently of the session list page.
+- Retain generation inputs for each session and equipment allocation. Use **Clear materials** to start with an empty material list or **Forget saved workspace** to remove that operator's saved context and drafts from browser storage.
+- Workspace restoration makes read requests only. Task status, attempts, counters, and permissions stay server-owned. No database migration is required.
+- The browser regression covers a completed recording followed by same-tab return, closing execution tabs, reloading the workspace, and checking task UUIDs and attempt counts across 20 recordings.
+
 ## Phase 2.2 — gripper identity candidate
 Baseline Phase 2.1 full archive; user reported 75 passing tests on GitHub. Direct Git clone unavailable. New verification target: 87 tests, 0 skipped. Local result: 57 passed, 30 skipped. No deletions.
 
