@@ -218,7 +218,7 @@ def operation_spec(db, p):
     op=one(db,m.operation,p['operation_id'])
     if not op['active']: fail('INVALID_GENERATION_REQUEST','Inactive operation')
     roles=tuple(db.scalars(select(m.role.c.role_key).where(m.role.c.operation_id==op['id']).order_by(m.role.c.position)))
-    return g.OperationSpec(op['code'],op['name'],op['pattern'],op['group_size'] or 2,roles,op['title_template'])
+    return g.OperationSpec(op['code'],op['name'],op['pattern'],op['group_size'] or 2,roles,op['title_template'],op['allow_repeated_materials'])
 
 def matching_tasks(db,sid,allocation_id,environment_id,workstation_id,operation_name,generated_by):
     # Session row lock held by every generation / cross-equipment repeat writer.
@@ -233,12 +233,12 @@ def save_operation(db,actor,key,p,spec):
     # Reuse exact active presets, including seeded definitions. Other patterns/templates
     # are immutable variants of the same normalized business operation.
     for op in rows(db,select(m.operation).order_by(m.operation.c.id)):
-        if normalize_name(op['name'])!=normalize_name(spec.name) or op['pattern']!=spec.pattern or (op['group_size'] or 2)!=spec.group_size or op['title_template']!=spec.title_template: continue
+        if normalize_name(op['name'])!=normalize_name(spec.name) or op['pattern']!=spec.pattern or (op['group_size'] or 2)!=spec.group_size or op['title_template']!=spec.title_template or op['allow_repeated_materials']!=spec.allow_repeated_materials: continue
         roles=tuple(db.scalars(select(m.role.c.role_key).where(m.role.c.operation_id==op['id']).order_by(m.role.c.position)))
         if roles!=spec.role_keys: continue
         if not op['active']: fail('INVALID_GENERATION_REQUEST','Matching operation preset is inactive')
         return op['id']
-    op=add(db,m.operation,code=spec.code,name=spec.name,pattern=spec.pattern,group_size=spec.group_size if spec.pattern==g.GROUP else None,title_template=spec.title_template)
+    op=add(db,m.operation,code=spec.code,name=spec.name,pattern=spec.pattern,group_size=spec.group_size if spec.pattern==g.GROUP else None,title_template=spec.title_template,allow_repeated_materials=spec.allow_repeated_materials)
     for pos,role in enumerate(spec.role_keys,1): db.execute(insert(m.role).values(operation_id=op['id'],role_key=role,position=pos))
     audit(db,actor,key,'create_operation',m.operation,op['id'],None,op|{'role_keys':list(spec.role_keys)})
     return op['id']
@@ -273,7 +273,11 @@ def generate_batch(db,actor,key,sid,p):
     for t in result.created:
         tid=uuid4()
         task_rows.append(dict(id=tid,session_id=sid,allocation_id=p['allocation_id'],batch_id=b['id'],generated_by=actor['id'],environment_id=p['environment_id'],workstation_id=p.get('workstation_id'),operation_id=p['operation_id'],title_body=t.title_body.upper(),signature=t.signature,signature_hash=sha256(t.signature.encode()).hexdigest()))
-        material_rows.extend(dict(task_id=tid,position=pos,role_key=r,name_display=n,name_normalized=normalize_name(n)) for pos,(r,n) in enumerate(t.materials,1))
+        # Preserve unique material rows; the canonical signature contains all occurrences.
+        quantities={}
+        for r,n in t.materials:
+            k=(r,n); quantities[k]=quantities.get(k,0)+1
+        material_rows.extend(dict(task_id=tid,position=pos,role_key=r,name_display=n,name_normalized=normalize_name(n),quantity=q) for pos,((r,n),q) in enumerate(quantities.items(),1))
     tasks=[]
     if task_rows:
         returned={row['id']:dict(row) for row in db.execute(insert(m.task).returning(m.task),task_rows).mappings()}
@@ -304,7 +308,7 @@ def repeat_on_gripper(db,actor,key,source,allocation,p):
     for item in materials:
         values={k:item[k] for k in ('position','role_key','name_display','name_normalized')}
         db.execute(insert(m.batch_input).values(batch_id=b['id'],**values))
-        db.execute(insert(m.material).values(task_id=new['id'],**values))
+        db.execute(insert(m.material).values(task_id=new['id'],quantity=item['quantity'],**values))
     audit(db,actor,key,'generate',m.batch,b['id'],None,b)
     audit(db,actor,key,'repeat_on_gripper',m.task,new['id'],None,new|{'source_task_id':source['id']})
     return detail(db,new['id'])|{'repeat_source_task_id':source['id']}

@@ -134,3 +134,10 @@ See `docs/PHASE23_REPORT.md` for approved requirements, API contract, migration,
 - Saved presets restore their group size. Three distinct materials required; existing 500-candidate cap retained.
 - Operator-aware duplicate checks, shift handover and deletion inherited from corrected Phase 3I-D. No migration or grants changes.
 - Local: 111 backend passed, 78 database-dependent skipped; standalone TypeScript and Node checks passed. Full CI pending (target 281 tests). See `docs/PHASE3I_E_REPORT.md`.
+
+## Phase 3I-F — Repeated material combinations candidate
+- Opt-in repetition for two- and three-item combinations; arbitrary material names and existing title controls retained.
+- Repetition is saved with the operation preset; duplicate signatures retain every occurrence, independent of order and preset settings.
+- Migration `0009_material_repetition` adds preset repetition and material quantities with backward-compatible defaults. Existing material uniqueness, task IDs, historical recordings and runtime permission scope are retained.
+- Cross-gripper repeats retain quantities; manual tracker exports include explicit quantities for repeated materials.
+- New regression tests cover counts, normalization, legacy signatures, saved presets, operator scope, deletion/regeneration, history, and export. See `docs/PHASE3I_F_REPORT.md` for deployment and verification limits.

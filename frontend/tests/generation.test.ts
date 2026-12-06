@@ -58,3 +58,22 @@ describe('Three-material combinations',()=>{
   expect(inputError({...request,materials:['A','B']},preset)).toContain('3 distinct');
  });
 });
+
+describe('Repeated material combinations',()=>{
+ it('permits a single arbitrary name only when repetition is enabled',()=>{
+  for(const size of [2,3]){
+   const repeated=customInput('a','e','','Stacking','group',[],'','Brand X',{},size,true);
+   expect(repeated.custom_operation?.allow_repeated_materials).toBe(true);
+   expect(customError(repeated)).toBeNull();
+   expect(customError(customInput('a','e','','Stacking','group',[],'','Brand X',{},size))).not.toBeNull();
+  }
+ });
+ it('preserves old payloads and does not send repetition for roles or single patterns',()=>{
+  expect(customInput('a','e','','Stacking','group',[],'','A\nB',{}).custom_operation).not.toHaveProperty('allow_repeated_materials');
+  expect(customInput('a','e','','Stacking','single',[],'','A',{},2,true).custom_operation).not.toHaveProperty('allow_repeated_materials');
+ });
+ it('validates the repetition setting of a saved preset',()=>{
+  const preset={...group,group_size:3,allow_repeated_materials:true};
+  expect(inputError(generationInput('a','e','',preset,[],'Oreo',{}),preset)).toBeNull();
+ });
+});

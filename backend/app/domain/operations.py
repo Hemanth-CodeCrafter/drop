@@ -24,6 +24,9 @@ def custom_spec(data):
     if group_size is not None and (pattern != GROUP or type(group_size) is not int or group_size not in (2, 3)):
         invalid('Custom combinations support exactly two or three materials')
     group_size = group_size if group_size is not None else 2
+    repeat = data.get("allow_repeated_materials", False)
+    if type(repeat) is not bool or (repeat and (pattern != GROUP or group_size not in (2, 3))):
+        invalid("Repeated materials require two- or three-item combinations")
     reserved = {'operation', 'materials', 'workstation'}
     if pattern == ROLES:
         if not 2 <= len(roles) <= 30 or len(set(roles)) != len(roles) or any(r in reserved or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', r) for r in roles):
@@ -48,8 +51,10 @@ def custom_spec(data):
     identity = [normalize_name(name), pattern, roles, template]
     if pattern == GROUP and group_size != 2:
         identity.append(group_size)
+    if repeat:
+        identity.append("repetition")
     key = json.dumps(identity, ensure_ascii=False, separators=(',', ':'))
-    return OperationSpec('CUSTOM_' + sha256(key.encode()).hexdigest(), name, pattern, group_size, roles, template)
+    return OperationSpec('CUSTOM_' + sha256(key.encode()).hexdigest(), name, pattern, group_size, roles, template, repeat)
 
 
 def signature_key(signature):
