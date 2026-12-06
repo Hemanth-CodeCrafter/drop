@@ -128,3 +128,9 @@ See `docs/PHASE23_REPORT.md` for approved requirements, API contract, migration,
 - Optional per-operator/site physical equipment recall without historical prefix/counter reuse.
 - 13 additional frontend unit cases and two extended browser journeys. No migrations, backend policy changes or automatic Google writes.
 - See `docs/PHASE3I_C_REPORT.md` for mapping, limitations, rollout and verification.
+
+## Phase 3I-E — Three-material combinations candidate
+- New three-item option uses the existing unordered group generator with size 3; custom preset identity and persistence distinguish pairs and triples while preserving legacy request hashes.
+- Saved presets restore their group size. Three distinct materials required; existing 500-candidate cap retained.
+- Operator-aware duplicate checks, shift handover and deletion inherited from corrected Phase 3I-D. No migration or grants changes.
+- Local: 111 backend passed, 78 database-dependent skipped; standalone TypeScript and Node checks passed. Full CI pending (target 281 tests). See `docs/PHASE3I_E_REPORT.md`.

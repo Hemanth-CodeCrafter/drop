@@ -75,6 +75,12 @@ Name=Annotated[str,StringConstraints(min_length=1,max_length=200)]
 class CustomOperation(Input):
     name:Name
     pattern:Literal['single','group','roles']
+    group_size:Literal[2,3]|None=None
+    @field_validator('group_size',mode='before')
+    @classmethod
+    def validate_group_size(cls,value):
+        if value is not None and type(value) is not int: raise ValueError('Group size must be an integer')
+        return value
     role_keys:list[Name]=Field(default_factory=list,max_length=30)
     title_template:str|None=Field(default=None,max_length=1000)
 class Generate(Input):
@@ -232,6 +238,11 @@ def equipment_suggestions(sid:UUID,db:DB,actor:Actor): return s.equipment_sugges
 def generation_payload(p):
     data=p.model_dump()
     if data['custom_operation'] is None: data.pop('custom_operation')
+    else:
+        custom=data['custom_operation']
+        # Do not change old request fingerprints or legacy pair preset identity.
+        if custom['group_size'] is None or (custom['pattern']=='group' and custom['group_size']==2):
+            custom.pop('group_size')
     if data['operation_id'] is None: data.pop('operation_id')
     return data
 @app.post('/api/v1/sessions/{sid}/generation-previews')
