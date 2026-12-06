@@ -1,3 +1,5 @@
+import {ApiError} from '../api/client';
+import {clearStoredConfirmation,readWorkspaceStorage,saveWorkspaceStorage,storedId,workspaceStorageKey} from './workspace-storage';
 import {useEffect,useRef,useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Link,useParams,useSearchParams} from 'react-router-dom';
@@ -9,15 +11,23 @@ import {clockText,completionValues,elapsedAt,suggestedMinutes,timerSeconds,repea
 function useExecutionCommand(){
  const [busy,setBusy]=useState(false),[error,setError]=useState<unknown>(null);
  const lock=useRef(false),retry=useRef<{signature:string;key:string}|null>(null);
- async function run(signature:string,fn:(key:string)=>Promise<void>){if(lock.current)return;lock.current=true;setBusy(true);setError(null);if(retry.current?.signature!==signature)retry.current={signature,key:crypto.randomUUID()};try{await fn(retry.current.key);retry.current=null}catch(e){setError(e)}finally{lock.current=false;setBusy(false)}}
- return {busy,error,run};
+ async function run(signature:string,fn:(key:string)=>Promise<void>,requestId?:string){if(lock.current)return;lock.current=true;setBusy(true);setError(null);if(retry.current?.signature!==signature)retry.current={signature,key:crypto.randomUUID()};try{await fn(requestId??retry.current.key);retry.current=null}catch(e){setError(e)}finally{lock.current=false;setBusy(false)}}
+ return {busy,error,run,clearError:setError};
 }
 function readTimer(key:string){try{const n=Number(localStorage.getItem(key));return Number.isInteger(n)&&n>0&&n<=86400?n:240}catch{return 240}}
 function saveTimer(key:string,n:number){try{localStorage.setItem(key,String(n))}catch{/* preferences optional */}}
 export function TaskPage(){const {tid}=useParams();return tid?<Execution key={tid} tid={tid}/>:<Notice>Task not found.</Notice>}
 function Execution({tid}:{tid:string}){
- const {api,actorId}=useAuth(),cache=useQueryClient(),scope=actorId!;
+ const {api,actorId,pilot}=useAuth(),cache=useQueryClient(),scope=actorId!;
  const [params,setParams]=useSearchParams();const [notice,setNotice]=useState('');const cmd=useExecutionCommand();
+ const confirmationKey=workspaceStorageKey(scope,pilot)+'.completion.'+tid;
+ function readCompletion(){
+  const saved=readWorkspaceStorage(confirmationKey);
+  const key=storedId(saved.key),attempt=storedId(saved.attempt),selection=storedId(saved.selection);
+  const values=completionValues(String(saved.cycles),String(saved.minutes));
+  return key&&attempt&&selection&&values?{key,attempt,selection,...values}:null;
+ }
+ const [pendingCompletion,setPendingCompletion]=useState(readCompletion);
  const timerKey=`drop.timer.${scope}`;const [initial]=useState(()=>readTimer(timerKey));
  const [minutes,setMinutes]=useState(String(Math.floor(initial/60))),[seconds,setSeconds]=useState(String(initial%60).padStart(2,'0'));
  const [cycles,setCycles]=useState('8'),[recorded,setRecorded]=useState('4');const [dest,setDest]=useState('');
@@ -28,6 +38,17 @@ function Execution({tid}:{tid:string}){
  const selection=!stale&&(!pinned.current||pinned.current===currentSelection)?currentSelection:null;
  const active=selection&&last?.state==='in_progress'?last:null;
  useEffect(()=>{if(currentSelection){if(pinned.current&&pinned.current!==currentSelection)setStale(true);else if(!pinned.current)pinned.current=currentSelection}},[currentSelection]);
+ const recoverableCompletion=pendingCompletion?.attempt===last?.id&&pendingCompletion?.selection===selection?pendingCompletion:null;
+ useEffect(()=>{
+  if(!pendingCompletion||!q.isSuccess||q.isFetching||!t)return;
+  const attempt=t.attempts.find(item=>item.id===pendingCompletion.attempt);
+  if(attempt?.state==='completed'){
+   clearStoredConfirmation(confirmationKey,pendingCompletion.key);
+   setPendingCompletion(null);
+   cmd.clearError(null);
+   setNotice('Recording completion verified.');
+  }
+ },[confirmationKey,pendingCompletion,q.isFetching,q.isSuccess,t,cmd.clearError]);
  const grippers=useQuery({queryKey:[scope,'grippers',t?.session_id],queryFn:({signal})=>api!.grippers(t!.session_id,signal),enabled:!!t&&t.status==='completed'});
  const [tick,setTick]=useState(()=>performance.now());useEffect(()=>{const id=window.setInterval(()=>setTick(performance.now()),200);return()=>clearInterval(id)},[]);
  const elapsed=active?.started_at&&q.data?elapsedAt(active.started_at,q.data.task.server_time,tick-q.data.received,active.finished_at):0;
@@ -54,6 +75,30 @@ function Execution({tid}:{tid:string}){
  const select=()=>{setNotice('');run(`pick:${tid}`,key=>api!.pickTask(tid,key))};
  function abort(){if(selection&&window.confirm(active?'Abort this attempt? No productivity will be recorded for this attempt.':'Release this selection?'))run(`leave:${selection}`,key=>api!.leaveTask(tid,selection!,key))}
  function start(){if(!duration||!selection)return;armAudio();run(`start:${selection}:${duration}`,async key=>{const x=await api!.startTask(tid,t!.allocation_id,selection,duration,key);saveTimer(timerKey,duration);return x})}
+ function confirmCompletion(){
+  if(!active?.finished_at||!selection)return;
+  const stored=readCompletion();
+  const prior=stored?.attempt===active.id&&stored.selection===selection?stored:recoverableCompletion;
+  const request=prior??(values?{key:crypto.randomUUID(),attempt:active.id,selection,...values}:null);
+  if(!request)return;
+  void cmd.run(`complete:${request.attempt}`,async key=>{
+   saveWorkspaceStorage(confirmationKey,request);
+   setPendingCompletion(request);
+   let result:TaskDetail;
+   try {
+    result=await api!.completeAttempt(request.attempt,request.selection,request.cycles,request.minutes,key);
+   } catch(error) {
+    if(error instanceof ApiError&&error.status>=400&&error.status<500&&![408,429].includes(error.status)){
+     clearStoredConfirmation(confirmationKey,key);
+     setPendingCompletion(null);
+    }
+    throw error;
+   }
+   clearStoredConfirmation(confirmationKey,key);
+   setPendingCompletion(null);
+   await refresh(result);
+  },request.key);
+ }
  function retake(allocation:Gripper['id']){if(!last)return;void cmd.run(`retake:${allocation}:${last.attempt_number}`,async key=>{const result=await api!.retakeTask(tid,allocation,last.attempt_number,key);if(result.id!==tid){window.location.assign(`/tasks/${result.id}?pick=1`);return}await refresh(result);setNotice('Retake prepared. Pick it to start a new attempt with the same Task ID.')})}
  return <div className="space-y-4"><Link to="/" className="text-action">← Workspace</Link>{notice&&<Notice>{notice}</Notice>}{(q.isError||q.fetchStatus==='paused')&&<Notice>Connection unavailable. Showing the last known execution state; reconnect before submitting changes. The server clock continues.</Notice>}{cmd.error!=null&&<Failure error={cmd.error}/>}<Panel><p className="muted">Equipment prefix {t.gripper_allocation.prefix} · {active?.finished_at?'Awaiting completion confirmation':t.status.replaceAll('_',' ')}</p><h1>{t.provisional_title??t.title}</h1>{t.provisional_task_id&&<Notice>Provisional Task ID — permanently recorded only on completion.</Notice>}
  <p>UMI {t.gripper_allocation.umi_left??'unknown'} / {t.gripper_allocation.umi_right??'unknown'} · Trinet {t.gripper_allocation.trinet??'—'}</p>
@@ -63,7 +108,7 @@ function Execution({tid}:{tid:string}){
  {!selection&&t.available_to_pick&&<button className="primary" onClick={select}>{t.status==='incomplete'?'Start Again / Pick':t.status==='retake_ready'?'Pick retake':'Pick task'}</button>}
  {selection&&!active&&<><h2>Set countdown</h2><div className="grid grid-cols-2 gap-3"><div><label htmlFor="timer-min">Minutes</label><input id="timer-min" type="number" min="0" max="1440" value={minutes} onChange={e=>setMinutes(e.target.value)}/></div><div><label htmlFor="timer-sec">Seconds</label><input id="timer-sec" type="number" min="0" max="59" value={seconds} onChange={e=>setSeconds(e.target.value)}/></div></div><button className="primary" disabled={!duration} onClick={start}>Start</button><button className="secondary ml-2" onClick={abort}>Release selection</button></>}
  {active&&!active.finished_at&&<><div className="text-center py-5"><p>{remaining>0?'Remaining':'Time’s up · Overtime'}</p><p className={`text-5xl font-bold tabular-nums ${remaining<=0?'text-red-700':''}`}>{clockText(remaining>0?Math.ceil(remaining):-remaining)}</p><p>Allocated {clockText(active.allocated_seconds)} · Elapsed {clockText(elapsed)}</p></div><button className="primary" onClick={()=>run(`finish:${active.id}`,key=>api!.finishAttempt(active.id,selection!,key))}>Finish</button><button className="secondary ml-2" onClick={abort}>Abort</button><button className="secondary ml-2" onClick={armAudio}>Enable alarm sound</button></>}
- {active?.finished_at&&<><h2>Confirm completion</h2><p>Allocated {clockText(active.allocated_seconds)} · Actual {clockText(active.elapsed_seconds??elapsed)}</p><label htmlFor="cycles">Completed cycles</label><input id="cycles" type="number" min="0" step="1" value={cycles} onChange={e=>setCycles(e.target.value)}/><label htmlFor="captured">Recorded duration (minutes)</label><input id="captured" type="number" min="0" step="0.5" value={recorded} onChange={e=>setRecorded(e.target.value)}/><button className="primary" disabled={!values} onClick={()=>{if(values)run(`complete:${active.id}:${values.cycles}:${values.minutes}`,key=>api!.completeAttempt(active.id,selection!,values.cycles,values.minutes,key))}}>Confirm completion</button><button className="secondary ml-2" onClick={abort}>Abort</button></>}
+ {active?.finished_at&&<><h2>Confirm completion</h2><p>Allocated {clockText(active.allocated_seconds)} · Actual {clockText(active.elapsed_seconds??elapsed)}</p><label htmlFor="cycles">Completed cycles</label><input id="cycles" type="number" min="0" step="1" value={recoverableCompletion?.cycles??cycles} disabled={!!recoverableCompletion} onChange={e=>setCycles(e.target.value)}/><label htmlFor="captured">Recorded duration (minutes)</label><input id="captured" type="number" min="0" step="0.5" value={recoverableCompletion?.minutes??recorded} disabled={!!recoverableCompletion} onChange={e=>setRecorded(e.target.value)}/>{recoverableCompletion&&<Notice>Completion is unverified. Retry with the original recording details.</Notice>}<button className="primary" disabled={!values&&!recoverableCompletion} onClick={confirmCompletion}>{recoverableCompletion?'Retry completion':'Confirm completion'}</button><button className="secondary ml-2" onClick={abort}>Abort</button></>}
  {t.session_open!==false&&t.status==='completed'&&last&&<><button className="primary" onClick={()=>retake(t.allocation_id)}>Retake</button><div><label htmlFor="repeat-equipment">Repeat with different equipment</label><select id="repeat-equipment" value={dest} onChange={e=>setDest(e.target.value)}><option value="">Select equipment</option>{grippers.data?.filter(x=>x.id!==t.allocation_id).map(x=><option key={x.id} value={x.id}>{x.prefix} · UMI {x.umi_left}/{x.umi_right}</option>)}</select><button className="secondary mt-2" disabled={!dest} onClick={()=>retake(dest)}>Create repeat task</button></div></>}
  {t.can_delete===true&&!active&&<button className="secondary" onClick={()=>{if(window.confirm('Delete this uncompleted task? Attempt history is retained.'))run(`delete:${tid}`,key=>api!.deleteTask(tid,key))}}>Delete uncompleted task</button>}
  </fieldset></Panel><Panel><h2>Attempt history</h2><Link className="text-action" to={`/history/tasks/${tid}`}>View full history and corrections →</Link>{!t.attempts.length?<p>No attempts yet.</p>:<ul className="divide-y">{t.attempts.map(a=><li className="py-3" key={a.id}>Attempt {a.attempt_number} · {a.state.replaceAll('_',' ')}{a.attempt_number===t.effective_attempt_number?' · Effective result':''}<p className="muted">Elapsed: {a.elapsed_seconds??'—'} seconds · Captured: {a.captured_minutes??'—'} min · Cycles: {a.cycles??'—'}</p>{a.device?<p className="muted">Recorded equipment: UMI {a.device.umi_left??'unknown'} / {a.device.umi_right??'unknown'} · Trinet {a.device.trinet??'—'} · SD {a.device.sd_cards?.join(', ')||'—'}</p>:<p className="muted">No historical equipment snapshot recorded for this attempt.</p>}</li>)}</ul>}</Panel></div>

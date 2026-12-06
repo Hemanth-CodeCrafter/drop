@@ -41,3 +41,11 @@ export function forgetWorkspaceDrafts(key: string) {
   return false;
  }
 }
+
+export function clearStoredConfirmation(key: string, requestId: string) {
+ try {
+  if (readWorkspaceStorage(key).key === requestId) localStorage.removeItem(key);
+ } catch {
+  // The in-memory confirmation still clears when storage is unavailable.
+ }
+}
