@@ -17,6 +17,7 @@ export function createApi(base:string,getToken:()=>Promise<string|null>,transpor
  const params=(filters:SessionFilters|TaskFilters|HistoryFilters)=>Object.entries(filters).filter(([,v])=>v!==undefined&&v!=='').map(([k,v])=>`&${id(k)}=${id(String(v))}`).join('');
  const post=<T>(path:string,key:string,body:unknown)=>request<T>(path,undefined,'POST',key,body);
  return {me:(signal?:AbortSignal)=>read<Me>('/me',signal),catalogue:(signal?:AbortSignal)=>read<Catalogue>('/catalogue',signal),sessions:(offset=0,signal?:AbortSignal,filters:SessionFilters={})=>read<WorkSession[]>(`/sessions?limit=50&offset=${offset}${params(filters)}`,signal),grippers:(sid:string,signal?:AbortSignal)=>read<Gripper[]>(`/sessions/${id(sid)}/grippers`,signal),tasks:(sid:string,allocation:string,offset=0,signal?:AbortSignal,filters:TaskFilters={})=>read<Task[]>(`/sessions/${id(sid)}/tasks?limit=50&offset=${offset}&allocation_id=${id(allocation)}${params(filters)}`,signal),task:(tid:string,signal?:AbortSignal)=>read<TaskDetail>(`/tasks/${id(tid)}`,signal),
+  session:(sid:string,signal?:AbortSignal)=>read<WorkSession>(`/sessions/${id(sid)}`,signal),
   siteCatalogue:(site:string,signal?:AbortSignal)=>read<SiteCatalogue>(`/sites/${id(site)}/catalogue`,signal),
   summary:(sid:string,allocation:string,signal?:AbortSignal)=>read<SessionSummary>(`/sessions/${id(sid)}/summary?allocation_id=${id(allocation)}`,signal),
   createSite:(name:string,key:string)=>post<Named>('/sites',key,{name}),
