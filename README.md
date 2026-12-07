@@ -19,6 +19,11 @@ uvicorn app.main:app --reload
 
 Local Compose credentials are for development only. `/health` is liveness, `/docs` exposes the API. Protected calls require valid Supabase token and active DROP profile. `scripts/demo_seed.sql` is optional disposable local provisioning (requires actual auth UUID); no public signup. Assign operators to sessions through existing administrative provisioning. Frontend setup: `frontend/README.md`. Current UI is read-only; full dashboard and execution workflow are upcoming. Authentication simplification deferred, not disabled.
 
+Uvicorn validates runtime configuration at startup. Set `DATABASE_URL` in the
+same shell and configure `SUPABASE_URL` for authenticated mode. With
+`DROP_LOCAL_PILOT=1`, set `DROP_CORS_ORIGINS=http://127.0.0.1:5173`.
+`/health` reports process liveness and does not verify database connectivity.
+
 ## Equipment and task workflow (all API paths under /api/v1)
 
 1. Open/fetch session (date, shift, site). Task prefix is not a session-wide setting.
@@ -38,7 +43,7 @@ Write requests require `Idempotency-Key`. Reuse exact key/payload for retries; n
 # backend/
 pytest -q -ra
 # Use EMPTY disposable PostgreSQL 15+ DB, NOT production:
-export DROP_TEST_DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST:5432/EMPTY_TEST_DB
+export DROP_TEST_DATABASE_URL=postgresql+psycopg://USER:PASSWORD@127.0.0.1:5432/drop_test
 export DROP_REQUIRE_POSTGRES=1
 pytest -q -ra
 # Offline SQL only, not a live migration:
