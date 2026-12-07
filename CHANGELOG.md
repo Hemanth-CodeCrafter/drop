@@ -1,5 +1,10 @@
 # DROP changelog
 
+## Phase 3J — operator isolation and recording concurrency
+
+- Bind browser API requests to the signed-in operator who created the client, including trusted local pilot mode. A mounted workspace cannot send its request with another operator's credentials during a sign-in transition.
+- Browser coverage checks operator switching across tabs, restoration of each operator's draft, and competing completions of the same attempt. The database remains authoritative for recording results and Task ID numbering.
+
 ## Phase 3J — confirmation recovery
 
 - Keep the submitted generation request and its idempotency key until confirmation returns. After reload, **Retry confirmation** sends the original batch request.

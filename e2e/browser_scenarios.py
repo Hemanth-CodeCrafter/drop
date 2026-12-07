@@ -177,7 +177,7 @@ def task(world, tid):
 
 
 @contextmanager
-def actor_browser(browser, user, label):
+def actor_browser(browser, user, label, *, alternate=None):
     context = browser.new_context(viewport={'width': 1280, 'height': 900})
     context.set_default_timeout(15000)
     errors = []
@@ -194,13 +194,14 @@ def actor_browser(browser, user, label):
             return
         if req.method == 'POST' and '/auth/v1/token?grant_type=password' in req.url:
             data = req.post_data_json
-            if data.get('email') != user['email'] or data.get('password') != PASSWORD:
+            identity = next((actor for actor in (user, alternate) if actor and actor['email'] == data.get('email')), None)
+            if not identity or data.get('password') != PASSWORD:
                 route.fulfill(status=400, headers=headers, json={'message': 'Invalid login credentials', 'code': 'invalid_credentials'})
                 return
             now = datetime.now(timezone.utc).isoformat()
-            profile = {'id': str(user['auth_user_id']), 'aud': 'authenticated', 'role': 'authenticated', 'email': user['email'],
+            profile = {'id': str(identity['auth_user_id']), 'aud': 'authenticated', 'role': 'authenticated', 'email': identity['email'],
                        'created_at': now, 'updated_at': now, 'app_metadata': {'provider': 'email', 'providers': ['email']}, 'user_metadata': {}}
-            route.fulfill(status=200, headers=headers, json={'access_token': user['token'], 'token_type': 'bearer',
+            route.fulfill(status=200, headers=headers, json={'access_token': identity['token'], 'token_type': 'bearer',
                 'expires_in': 3600, 'expires_at': int(wall.time()) + 3600, 'refresh_token': 'e2e-refresh-' + uuid4().hex, 'user': profile})
         elif req.method == 'POST' and '/auth/v1/logout' in req.url:
             route.fulfill(status=204, headers=headers)
@@ -777,3 +778,94 @@ def test_confirmation_recovery_after_reload(browser, world, committed):
         assert float(result['attempts'][0]['captured_minutes']) == 2.5
         assert result['gripper_allocation']['next_task_seq'] == 2
         assert len(completion_requests) == (1 if committed else 2)
+
+
+def test_operator_switch_isolates_drafts_and_old_tabs(browser, world):
+    operator = world.users['operator']
+    other = world.users['other']
+    with actor_browser(browser, operator, 'operator-switch', alternate=other) as context:
+        dashboard = login(context, operator)
+        workspace(dashboard, world)
+        dashboard.locator('#gen-env').fill('Original operator draft')
+        old_tab = context.new_page()
+        old_tab.goto(FRONTEND)
+        expect(old_tab.locator('#gen-env')).to_have_value('Original operator draft')
+        dashboard.get_by_role('button', name='Sign out', exact=True).click()
+        expect(old_tab.get_by_label('Provisioned email')).to_be_visible()
+
+        second = login(context, other)
+        workspace(second, world)
+        expect(second.locator('#gen-env')).to_have_value('')
+        second.locator('#gen-env').fill('Second operator draft')
+        expect(old_tab.locator('#site')).to_have_value('')
+        second.get_by_role('button', name='Sign out', exact=True).click()
+        restored = login(context, operator)
+        expect(restored.locator('#gen-env')).to_have_value('Original operator draft')
+
+
+def test_two_tabs_cannot_complete_one_attempt_twice(browser, world):
+    operator = world.users['operator']
+    tid = seed_tasks(world, ['Concurrent sample'])[0]['id']
+    with ExitStack() as contexts:
+        first_context = contexts.enter_context(actor_browser(browser, operator, 'concurrency-first'))
+        second_context = contexts.enter_context(actor_browser(browser, operator, 'concurrency-second'))
+        dashboard = login(first_context, operator)
+        workspace(dashboard, world)
+        first = open_task(first_context, dashboard, 'STACKING CONCURRENT SAMPLE ON THE TABLE 1')
+        start(first)
+        finish(first, '4')
+        second = login(second_context, operator)
+        second.goto(f'{FRONTEND}/tasks/{tid}')
+        expect(second.get_by_role('heading', name='Confirm completion')).to_be_visible()
+
+        held = []
+        pattern = '**/attempts/*/complete'
+
+        def hold(route):
+            if route.request.method == 'POST':
+                held.append(route)
+            else:
+                route.continue_()
+
+        first.route(pattern, hold)
+        second.route(pattern, hold)
+        with first.expect_request(lambda req: req.url.endswith('/complete') and req.method == 'POST'):
+            first.get_by_role('button', name='Confirm completion', exact=True).click()
+        with second.expect_request(lambda req: req.url.endswith('/complete') and req.method == 'POST'):
+            second.get_by_role('button', name='Confirm completion', exact=True).click()
+        assert len(held) == 2
+        assert held[0].request.headers['idempotency-key'] != held[1].request.headers['idempotency-key']
+        for route in held:
+            route.continue_()
+        expect(first.get_by_role('button', name='Retake', exact=True)).to_be_visible(timeout=15000)
+        expect(second.get_by_role('button', name='Retake', exact=True)).to_be_visible(timeout=15000)
+
+        result = task(world, tid)
+        assert result['task_id'] == 'A-01'
+        assert result['gripper_allocation']['next_task_seq'] == 2
+        assert len(result['attempts']) == 1
+        assert result['attempts'][0]['state'] == 'completed'
+        assert result['attempts'][0]['performer_id'] == str(operator['id'])
+
+
+def test_mounted_workspace_rejects_replaced_session_credentials(browser, world):
+    operator = world.users['operator']
+    other = world.users['other']
+    with actor_browser(browser, operator, 'stale-auth-client') as context:
+        page = login(context, operator)
+        workspace(page, world)
+        page.locator('#gen-env').fill('Stale operator environment')
+        page.locator('#gen-name').fill('Inspecting')
+        page.locator('#gen-materials').fill('Synthetic sample')
+        # Model the interval before an auth change reaches the mounted workspace.
+        page.evaluate("""({id, token}) => {
+            const key = 'sb-drop-e2e-auth-token';
+            const session = JSON.parse(localStorage.getItem(key));
+            session.user.id = id;
+            session.access_token = token;
+            localStorage.setItem(key, JSON.stringify(session));
+        }""", {'id': str(other['auth_user_id']), 'token': other['token']})
+        page.get_by_role('button', name='Save workspace & preview tasks').click()
+        expect(page.get_by_role('alert').filter(has_text='Sign in required.').first).to_be_visible()
+        with world.stack.owner.connect() as db:
+            assert db.scalar(select(m.environment.c.id).where(m.environment.c.name == 'Stale operator environment')) is None
