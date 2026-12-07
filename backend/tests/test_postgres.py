@@ -11,6 +11,7 @@ from alembic.config import Config
 from alembic import command as alembic
 from app import models as m, services as s
 from app.domain.errors import DomainError
+from tests.disposable_postgres import disposable_postgres_url
 
 pytestmark=pytest.mark.postgres
 @pytest.fixture(scope='module')
@@ -19,9 +20,14 @@ def pg():
     if not url:
         if os.getenv('DROP_REQUIRE_POSTGRES')=='1': pytest.fail('DROP_REQUIRE_POSTGRES=1 requires DROP_TEST_DATABASE_URL')
         pytest.skip('DROP_TEST_DATABASE_URL not set; PostgreSQL tests not executed')
-    engine=create_engine(url,connect_args={"options":"-c statement_timeout=15000 -c lock_timeout=10000"})
+    try:
+        target = disposable_postgres_url(url, 'drop_test')
+    except ValueError as error:
+        pytest.fail(str(error), pytrace=False)
+    engine=create_engine(target,connect_args={"options":"-c statement_timeout=15000 -c lock_timeout=10000"})
     with engine.connect() as c:
-        assert c.scalar(text("SELECT to_regnamespace('drop') IS NULL")), 'Use an empty disposable DB'
+        assert c.scalar(text("SELECT current_database()")) == 'drop_test'
+        assert c.scalar(text("SELECT to_regnamespace('drop') IS NULL AND to_regclass('public.alembic_version') IS NULL")), 'Use a fresh disposable DB'
         assert int(c.scalar(text('SHOW server_version_num')))>=150000
     old=os.environ.get('MIGRATION_DATABASE_URL'); os.environ['MIGRATION_DATABASE_URL']=url
     try:

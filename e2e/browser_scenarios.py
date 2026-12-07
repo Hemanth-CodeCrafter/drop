@@ -23,7 +23,7 @@ from alembic.config import Config
 from cryptography.hazmat.primitives.asymmetric import rsa
 from playwright.sync_api import sync_playwright, expect
 from sqlalchemy import create_engine, select, text
-from sqlalchemy.engine import make_url
+from tests.disposable_postgres import disposable_postgres_url
 
 from app import models as m, services as s
 
@@ -36,25 +36,14 @@ DAY = date(2026, 11, 30)
 PASSWORD = 'e2e-only-password'
 
 
-def checked_url(value):
-    """Refuse production/misconfigured URLs before connecting or migrating."""
-    if not value:
-        raise ValueError('DROP_E2E_DATABASE_URL is required; use a new local drop_e2e database')
-    url = make_url(value)
-    if (url.drivername != 'postgresql+psycopg' or url.host not in ('127.0.0.1', 'localhost')
-            or url.database != 'drop_e2e' or url.username != 'test' or url.query):
-        raise ValueError('Browser tests require local PostgreSQL, database drop_e2e, owner test, and no URL query overrides')
-    return url
-
-
 @pytest.fixture(scope='session')
 def stack():
-    url = checked_url(os.environ.get('DROP_E2E_DATABASE_URL'))
+    url = disposable_postgres_url(os.environ.get('DROP_E2E_DATABASE_URL'), 'drop_e2e', owner='test')
     owner = create_engine(url, pool_pre_ping=True)
     with owner.connect() as db:
         assert db.scalar(text('SELECT current_database()')) == 'drop_e2e'
         assert int(db.scalar(text('SHOW server_version_num'))) >= 150000
-        assert db.scalar(text("SELECT to_regnamespace('drop') IS NULL")), 'Use a fresh disposable database, never an existing DROP schema'
+        assert db.scalar(text("SELECT to_regnamespace('drop') IS NULL AND to_regclass('public.alembic_version') IS NULL")), 'Use a fresh disposable database, never an existing DROP schema'
         assert not db.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='drop_runtime')")), 'Use an isolated cluster without a pre-existing runtime role'
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private.public_key()))

@@ -1,6 +1,8 @@
 """FastAPI boundary. No public sign-up or browser database writes."""
 import os
+from contextlib import asynccontextmanager
 from functools import lru_cache
+from urllib.parse import urlsplit
 from uuid import UUID
 from datetime import date, time
 from typing import Annotated, Literal
@@ -12,17 +14,50 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import create_engine, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError, IntegrityError
 from . import models as m, services as s, dashboard as d
 from .domain.errors import DomainError
 from . import pilot
 
-app=FastAPI(title='DROP',version='0.2.3')
 origins=[x.strip() for x in os.getenv('DROP_CORS_ORIGINS','').split(',') if x.strip()]
 if '*' in origins: raise RuntimeError('Wildcard CORS is not allowed')
+
+
+def database_url():
+    value = os.getenv('DATABASE_URL', '').strip()
+    if not value:
+        raise RuntimeError('DATABASE_URL is required. Set the DROP runtime PostgreSQL URL before starting Uvicorn.')
+    try:
+        url = make_url(value)
+        if url.get_backend_name() != 'postgresql' or not url.database:
+            raise ValueError
+    except (ArgumentError, ValueError):
+        raise RuntimeError('DATABASE_URL must be a valid PostgreSQL SQLAlchemy URL with a database name.') from None
+    return url
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    database_url()
+    if pilot.enabled():
+        if pilot.ORIGIN not in origins:
+            raise RuntimeError(f'Set DROP_CORS_ORIGINS={pilot.ORIGIN} before starting the local pilot.')
+    else:
+        try:
+            issuer = urlsplit(os.getenv('SUPABASE_URL', ''))
+            configured = issuer.scheme == 'https' and bool(issuer.hostname)
+        except ValueError:
+            configured = False
+        if not configured:
+            raise RuntimeError('Set SUPABASE_URL to the HTTPS Supabase project URL for authenticated mode.')
+    yield
+
+
+app=FastAPI(title='DROP',version='0.2.3',lifespan=lifespan)
 if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','DELETE'],allow_headers=['Authorization','Content-Type','Idempotency-Key','X-DROP-Pilot'])
 @lru_cache
-def engine(): return create_engine(os.environ['DATABASE_URL'],pool_pre_ping=True)
+def engine(): return create_engine(database_url(),pool_pre_ping=True)
 bearer=HTTPBearer(auto_error=False)
 @lru_cache
 def jwks(issuer): return jwt.PyJWKClient(issuer+'/.well-known/jwks.json',timeout=5)
