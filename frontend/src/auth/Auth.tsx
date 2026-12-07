@@ -16,7 +16,17 @@ export function AuthProvider({children}:{children:ReactNode}){
  useEffect(()=>{if(!supabase)return;let previous:string|null=null;const {data:{subscription}}=supabase.auth.onAuthStateChange((_event,next)=>{const current=next?.user.id??null;if(previous!==current){cache.clear();previous=current}setSession(next);setLoading(false)});return()=>subscription.unsubscribe()},[cache]);
  useEffect(()=>{if(!pilotConfig)return;const listener=(e:StorageEvent)=>{if(e.key===pilotStorageKey||e.key===null){cache.clear();window.location.replace('/')}};window.addEventListener('storage',listener);return()=>window.removeEventListener('storage',listener)},[cache]);
  const actorId=pilotConfig?pilotId:session?.user.id??null;
- const api=useMemo(()=>pilotConfig&&pilotId?createApi(pilotConfig.api,async()=>`pilot:${pilotId}`):config&&supabase?createApi(config.api,async()=>{const {data,error}=await supabase!.auth.getSession();return error?null:data.session?.access_token??null}):null,[pilotId]);
+ // The request must use the identity that owns the mounted workspace.
+ const api=useMemo(()=>{
+  if(!actorId)return null;
+  if(pilotConfig)return createApi(pilotConfig.api,async()=>pilotSelection()===actorId?`pilot:${actorId}`:null);
+  if(!config||!supabase)return null;
+  const client=supabase;
+  return createApi(config.api,async()=>{
+   const {data,error}=await client.auth.getSession();
+   return !error&&data.session?.user.id===actorId?data.session.access_token:null;
+  });
+ },[actorId]);
  const value:AuthValue={configured:!!supabase||!!pilotConfig,loading,actorId,pilot:!!pilotConfig,api,
  signIn:async(email,password)=>{if(!supabase)throw new Error('Authentication not configured');const {error}=await supabase.auth.signInWithPassword({email,password});if(error)throw new Error('Sign-in failed. Check your credentials or contact your supervisor.')},
  signOut:async()=>{if(pilotConfig){localStorage.removeItem(pilotStorageKey);setPilotId(null);cache.clear();window.location.replace('/');return}if(!supabase)return;const {error}=await supabase.auth.signOut({scope:'local'});if(error)throw new Error('Sign-out failed. Retry.');cache.clear()},
