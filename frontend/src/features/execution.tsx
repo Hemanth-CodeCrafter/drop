@@ -49,7 +49,7 @@ function Execution({tid}:{tid:string}){
    setNotice('Recording completion verified.');
   }
  },[confirmationKey,pendingCompletion,q.isFetching,q.isSuccess,t,cmd.clearError]);
- const grippers=useQuery({queryKey:[scope,'grippers',t?.session_id],queryFn:({signal})=>api!.grippers(t!.session_id,signal),enabled:!!t&&t.status==='completed'});
+ const grippers=useQuery({queryKey:[scope,'grippers',t?.session_id],queryFn:({signal})=>api!.grippers(t!.session_id,signal),enabled:!!t&&(t.status==='completed'||!!t.can_switch_gripper)});
  const [tick,setTick]=useState(()=>performance.now());useEffect(()=>{const id=window.setInterval(()=>setTick(performance.now()),200);return()=>clearInterval(id)},[]);
  const elapsed=active?.started_at&&q.data?elapsedAt(active.started_at,q.data.task.server_time,tick-q.data.received,active.finished_at):0;
  const remaining=active?active.allocated_seconds-elapsed:0;
@@ -100,7 +100,19 @@ function Execution({tid}:{tid:string}){
   },request.key);
  }
  function retake(allocation:Gripper['id']){if(!last)return;void cmd.run(`retake:${allocation}:${last.attempt_number}`,async key=>{const result=await api!.retakeTask(tid,allocation,last.attempt_number,key);if(result.id!==tid){window.location.assign(`/tasks/${result.id}?pick=1`);return}await refresh(result);setNotice('Retake prepared. Pick it to start a new attempt with the same Task ID.')})}
+ const destination=grippers.data?.find(x=>x.id===dest&&x.id!==t.allocation_id);
+ function switchGripper(){
+  if(!destination)return;
+  const nextId=destination.prefix+'-'+String(destination.next_task_seq).padStart(2,'0');
+  if(!window.confirm(`Move unfinished work to gripper ${destination.prefix}? Its current next Task ID is ${nextId}.`))return;
+  void cmd.run(`switch-gripper:${destination.id}`,async key=>{
+   const next=await api!.switchGripper(tid,destination.id,key);
+   await cache.invalidateQueries({queryKey:[scope]});
+   window.location.assign(`/tasks/${next.id}`);
+  });
+ }
  return <div className="space-y-4"><Link to="/" className="text-action">← Workspace</Link>{notice&&<Notice>{notice}</Notice>}{(q.isError||q.fetchStatus==='paused')&&<Notice>Connection unavailable. Showing the last known execution state; reconnect before submitting changes. The server clock continues.</Notice>}{cmd.error!=null&&<Failure error={cmd.error}/>}<Panel><p className="muted">Equipment prefix {t.gripper_allocation.prefix} · {active?.finished_at?'Awaiting completion confirmation':t.status.replaceAll('_',' ')}</p><h1>{t.provisional_title??t.title}</h1>{t.provisional_task_id&&<Notice>Provisional Task ID — permanently recorded only on completion.</Notice>}
+ {t.replacement_task_id&&<Notice>This work moved to another gripper. <Link className="text-action underline" to={`/tasks/${t.replacement_task_id}`}>Open replacement task</Link></Notice>}
  <p>UMI {t.gripper_allocation.umi_left??'unknown'} / {t.gripper_allocation.umi_right??'unknown'} · Trinet {t.gripper_allocation.trinet??'—'}</p>
  <fieldset disabled={cmd.busy||q.isError||q.fetchStatus==='paused'} className="space-y-3 mt-4">
  {stale&&currentSelection&&<><Notice>A newer selection exists. This tab cannot control it until you explicitly recover it.</Notice><button className="secondary" onClick={()=>{pinned.current=currentSelection;setStale(false);setNotice('Recovered current selection.');armAudio()}}>Recover current selection</button></>}
@@ -110,6 +122,7 @@ function Execution({tid}:{tid:string}){
  {active&&!active.finished_at&&<><div className="text-center py-5"><p>{remaining>0?'Remaining':'Time’s up · Overtime'}</p><p className={`text-5xl font-bold tabular-nums ${remaining<=0?'text-red-700':''}`}>{clockText(remaining>0?Math.ceil(remaining):-remaining)}</p><p>Allocated {clockText(active.allocated_seconds)} · Elapsed {clockText(elapsed)}</p></div><button className="primary" onClick={()=>run(`finish:${active.id}`,key=>api!.finishAttempt(active.id,selection!,key))}>Finish</button><button className="secondary ml-2" onClick={abort}>Abort</button><button className="secondary ml-2" onClick={armAudio}>Enable alarm sound</button></>}
  {active?.finished_at&&<><h2>Confirm completion</h2><p>Allocated {clockText(active.allocated_seconds)} · Actual {clockText(active.elapsed_seconds??elapsed)}</p><label htmlFor="cycles">Completed cycles</label><input id="cycles" type="number" min="0" step="1" value={recoverableCompletion?.cycles??cycles} disabled={!!recoverableCompletion} onChange={e=>setCycles(e.target.value)}/><label htmlFor="captured">Recorded duration (minutes)</label><input id="captured" type="number" min="0" step="0.5" value={recoverableCompletion?.minutes??recorded} disabled={!!recoverableCompletion} onChange={e=>setRecorded(e.target.value)}/>{recoverableCompletion&&<Notice>Completion is unverified. Retry with the original recording details.</Notice>}<button className="primary" disabled={!values&&!recoverableCompletion} onClick={confirmCompletion}>{recoverableCompletion?'Retry completion':'Confirm completion'}</button><button className="secondary ml-2" onClick={abort}>Abort</button></>}
  {t.session_open!==false&&t.status==='completed'&&last&&<><button className="primary" onClick={()=>retake(t.allocation_id)}>Retake</button><div><label htmlFor="repeat-equipment">Repeat with different equipment</label><select id="repeat-equipment" value={dest} onChange={e=>setDest(e.target.value)}><option value="">Select equipment</option>{grippers.data?.filter(x=>x.id!==t.allocation_id).map(x=><option key={x.id} value={x.id}>{x.prefix} · UMI {x.umi_left}/{x.umi_right}</option>)}</select><button className="secondary mt-2" disabled={!dest} onClick={()=>retake(dest)}>Create repeat task</button></div></>}
+ {t.can_switch_gripper&&<div><label htmlFor="switch-gripper">Move unfinished work to another gripper</label><select id="switch-gripper" value={dest} onChange={e=>setDest(e.target.value)}><option value="">Select equipment</option>{grippers.data?.filter(x=>x.id!==t.allocation_id).map(x=><option key={x.id} value={x.id}>{x.prefix} · UMI {x.umi_left}/{x.umi_right} · Next ID {x.prefix}-{String(x.next_task_seq).padStart(2,'0')}</option>)}</select><button className="secondary mt-2" disabled={!destination} onClick={switchGripper}>Switch gripper</button></div>}
  {t.can_delete===true&&!active&&<button className="secondary" onClick={()=>{if(window.confirm('Delete this uncompleted task? Attempt history is retained.'))run(`delete:${tid}`,key=>api!.deleteTask(tid,key))}}>Delete uncompleted task</button>}
  </fieldset></Panel><Panel><h2>Attempt history</h2><Link className="text-action" to={`/history/tasks/${tid}`}>View full history and corrections →</Link>{!t.attempts.length?<p>No attempts yet.</p>:<ul className="divide-y">{t.attempts.map(a=><li className="py-3" key={a.id}>Attempt {a.attempt_number} · {a.state.replaceAll('_',' ')}{a.attempt_number===t.effective_attempt_number?' · Effective result':''}<p className="muted">Elapsed: {a.elapsed_seconds??'—'} seconds · Captured: {a.captured_minutes??'—'} min · Cycles: {a.cycles??'—'}</p>{a.device?<p className="muted">Recorded equipment: UMI {a.device.umi_left??'unknown'} / {a.device.umi_right??'unknown'} · Trinet {a.device.trinet??'—'} · SD {a.device.sd_cards?.join(', ')||'—'}</p>:<p className="muted">No historical equipment snapshot recorded for this attempt.</p>}</li>)}</ul>}</Panel></div>
 }

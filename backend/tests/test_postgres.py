@@ -1263,7 +1263,7 @@ def test_history_scope_and_legacy_task_access(pg,setup,signed_tokens,monkeypatch
         outsider=_history_actor(db,'operator')
         supervisor=_history_actor(db,'supervisor')
         admin=_history_actor(db,'administrator')
-    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); aid,done=_history_done(pg,op,tid)
+    tid=UUID(gen(pg,op,sid,p,'g')['tasks'][0]['id']); aid,done=_history_done(pg,op,tid)
     monkeypatch.setattr(api,'engine',lambda:pg)
     client=Client(api.app)
     def hdr(actor,key='h'):return {'Authorization':'Bearer '+signed_tokens(sub=str(actor['auth_user_id'])),'Idempotency-Key':key}
@@ -1285,15 +1285,15 @@ def test_history_operator_own_attempt_after_assignment_removed(pg,setup):
     from app import history as h
     a,b,sid,p=setup
     with pg.begin() as db: op=_history_actor(db,'operator',sid,a)
-    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); aid,_=_history_done(pg,op,tid)
+    tid=UUID(gen(pg,op,sid,p,'g')['tasks'][0]['id']); aid,_=_history_done(pg,op,tid)
     cmd(pg,a,tid,'retake',{'expected_last':1},'retake')
     aid2,_=_history_done(pg,b,tid,'retake2')
     with pg.begin() as db:
         db.execute(delete(m.assignment).where(m.assignment.c.user_id==op['id']))
         result=h.history_detail(db,op,tid)
         assert [x['id'] for x in result['attempts']]==[aid]
-        assert result['gripper_allocation'] is None and result['effective_attempt_number'] is None
-        assert h.history_list(db,op,{'allocation_id':p['allocation_id']},50,0)['items'][0]['effective_performer_name'] is None
+        assert result['gripper_allocation'] is None and result['effective_attempt_number']==1
+        assert h.history_list(db,op,{'allocation_id':p['allocation_id']},50,0)['items'][0]['effective_performer_name']==op['display_name']
         assert h.history_list(db,op,{'allocation_id':p['allocation_id'],'performer_id':b['id']},50,0)['items']==[]
         assert h.filter_options(db,op)['performer'][0]['id']==op['id']
     payload={'cycles':7,'captured_minutes':3,'reason':'Own correction','expected':{'cycles':8,'captured_minutes':4}}
@@ -1311,7 +1311,7 @@ def test_history_direct_correction_all_roles_and_stale_retry(pg,setup,signed_tok
         peer=_history_actor(db,'operator',sid,a)
         outsider=_history_actor(db,'supervisor')
         admin=_history_actor(db,'administrator')
-    tid=UUID(gen(pg,a,sid,p,'g')['tasks'][0]['id']); aid,done=_history_done(pg,op,tid)
+    tid=UUID(gen(pg,op,sid,p,'g')['tasks'][0]['id']); aid,done=_history_done(pg,op,tid)
     monkeypatch.setattr(api,'engine',lambda:pg); client=Client(api.app)
     path=f'/api/v1/history/tasks/{tid}/attempts/{aid}/correct'
     def hdr(actor,key):return {'Authorization':'Bearer '+signed_tokens(sub=str(actor['auth_user_id'])),'Idempotency-Key':key}
@@ -1335,8 +1335,8 @@ def test_history_direct_correction_all_roles_and_stale_retry(pg,setup,signed_tok
             from fastapi.encoders import jsonable_encoder
             assert jsonable_encoder(current[field])==done['attempts'][0][field]
         assert len(current['corrections'])==4
-        peer_attempt=h.history_detail(db,peer,tid)['attempts'][0]
-        assert peer_attempt['cycles']==10 and not peer_attempt['can_correct'] and peer_attempt['corrections']==[]
+        with pytest.raises(DomainError,match='History access denied'):
+            h.history_detail(db,peer,tid)
         assert len(h.history_detail(db,op,tid)['attempts'][0]['corrections'])==4
         assert {r['author_id'] for r in current['corrections']}=={op['id'],b['id'],admin['id']}
         assert db.scalar(select(func.count()).select_from(m.audit).where(m.audit.c.entity_id==aid,m.audit.c.action=='correct_attempt'))==3
@@ -1368,7 +1368,7 @@ def test_history_recovery_selected_and_running_attempts(pg,setup):
     with pg.begin() as db:
         op=_history_actor(db,'operator',sid,a)
         outsider=_history_actor(db,'supervisor')
-    t1,t2=[UUID(x['id']) for x in gen(pg,a,sid,p,'g')['tasks']]
+    t1,t2=[UUID(x['id']) for x in gen(pg,op,sid,p,'g')['tasks']]
     chosen=pick(pg,op,t1,'pick-first'); token=UUID(chosen['selection_id'])
     with pytest.raises(DomainError) as err:_history_recover(pg,op,t1,token,'deny-op')
     assert err.value.code=='UNAUTHORIZED_ACTION'
