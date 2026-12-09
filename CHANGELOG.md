@@ -1,5 +1,17 @@
 # DROP changelog
 
+## Operator interface — workspace and recording
+
+- Put the task queue beside generation on wide screens and ahead of setup on narrow screens. Keep site, session, gripper, and the next Task ID together above the queue.
+- Show the recording stage, equipment, timer, and confirmation controls together, with attempt history alongside them when space allows.
+- Apply charcoal, warm neutral, and deep blue styling, with text labels and distinct status treatments for recording and confirmation.
+
+## Phase 3J — optional gripper switching and personal task queues
+
+- Operators see the tasks they generated in the session queue and only their own recording measurements in History. Scoped supervisors and admins retain review access. Existing selections can be finished or released after upgrade.
+- **Switch gripper** is available for an unselected, unnumbered task in an open session. Release the selection or end an interrupted attempt first. DROP creates a replacement on the destination gripper and archives the source and its attempts in one transaction. The source task links to the replacement.
+- The replacement keeps the generator and material snapshot. No number is reserved until completion. Shared equipment uses its existing prefix and counter, and existing completed IDs remain intact. No schema migration is needed.
+
 ## Phase 3J — operator isolation and recording concurrency
 
 - Bind browser API requests to the signed-in operator who created the client, including trusted local pilot mode. A mounted workspace cannot send its request with another operator's credentials during a sign-in transition.
