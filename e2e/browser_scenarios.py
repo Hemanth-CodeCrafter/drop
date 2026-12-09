@@ -869,3 +869,68 @@ def test_mounted_workspace_rejects_replaced_session_credentials(browser, world):
         expect(page.get_by_role('alert').filter(has_text='Sign in required.').first).to_be_visible()
         with world.stack.owner.connect() as db:
             assert db.scalar(select(m.environment.c.id).where(m.environment.c.name == 'Stale operator environment')) is None
+
+
+def test_owned_tasks_shared_counter_and_switch_gripper(browser, world):
+    operator, other = world.users['operator'], world.users['other']
+    allocation = str(world.allocations['A']['id'])
+    replacement = str(world.allocations['B']['id'])
+    queue = f'/sessions/{world.sid}/tasks?allocation_id={allocation}'
+    summary = f'/sessions/{world.sid}/summary?allocation_id={allocation}'
+    tasks = {row['title_body']: row['id'] for row in seed_tasks(world, ['Move sample', 'First owner sample'])}
+    moved = tasks['STACKING MOVE SAMPLE ON THE TABLE 1']
+    first = tasks['STACKING FIRST OWNER SAMPLE ON THE TABLE 1']
+    assert request(other, 'GET', queue) == []
+    assert request(other, 'GET', summary)['total'] == 0
+    for path in (f'/tasks/{moved}', f'/history/tasks/{moved}'):
+        request(other, 'GET', path, expected=403)
+    request(other, 'POST', f'/tasks/{moved}/pick', {}, expected=403)
+    request(other, 'POST', f'/sessions/{world.sid}/tasks/delete', {'task_ids': [moved]}, expected=403)
+    request(other, 'POST', f'/tasks/{moved}/switch-gripper', {'allocation_id': replacement}, expected=403)
+
+    with actor_browser(browser, operator, 'owned-gripper-switch') as context:
+        dashboard = login(context, operator)
+        workspace(dashboard, world)
+        execution = open_task(context, dashboard, 'STACKING MOVE SAMPLE ON THE TABLE 1')
+        start(execution)
+        request(operator, 'POST', f'/tasks/{moved}/switch-gripper', {'allocation_id': replacement}, expected=409)
+        accept_dialog(execution, 'Abort')
+        expect(execution.get_by_role('button', name='Switch gripper', exact=True)).to_be_visible()
+        execution.locator('#switch-gripper').select_option(replacement)
+        expect(execution.locator('#switch-gripper option:checked')).to_contain_text('Next ID B-01')
+        accept_dialog(execution, 'Switch gripper')
+        expect(execution.get_by_role('button', name='Pick task', exact=True)).to_be_visible()
+        new_id = execution.url.rsplit('/', 1)[-1]
+        assert task(world, moved)['replacement_task_id'] == new_id
+        assert task(world, moved)['attempts'][0]['device']['umi_left'] == '31'
+        assert task(world, new_id)['generated_by'] == str(operator['id'])
+        execution.get_by_role('button', name='Pick task', exact=True).click()
+        start(execution)
+        finish(execution, '4')
+        complete(execution, 4, 8)
+        assert task(world, new_id)['task_id'] == 'B-01'
+
+        execution = open_task(context, dashboard, 'STACKING FIRST OWNER SAMPLE ON THE TABLE 1')
+        start(execution)
+        finish(execution, '4')
+        complete(execution, 4, 8)
+        assert task(world, first)['task_id'] == 'A-01'
+
+    with actor_browser(browser, other, 'owned-other-operator') as context:
+        dashboard = login(context, other)
+        workspace(dashboard, world)
+        expect(dashboard.get_by_text('A-01 STACKING FIRST OWNER SAMPLE ON THE TABLE 1', exact=True)).to_have_count(0)
+        dashboard.locator('#gen-env').fill('Second operator equipment test')
+        preview(dashboard, 'Inspecting', 'single', 'Second owner sample')
+        confirm_generation(dashboard, 1, 0)
+        [row] = request(other, 'GET', queue)
+        execution = open_task(context, dashboard, 'INSPECTING SECOND OWNER SAMPLE')
+        start(execution)
+        finish(execution, '4')
+        complete(execution, 4, 8)
+        result = request(other, 'GET', f'/tasks/{row["id"]}')
+        assert result['task_id'] == 'A-02'
+        assert result['attempts'][0]['performer_id'] == str(other['id'])
+        assert {x['id'] for x in request(other, 'GET', '/history')['items']} == {row['id']}
+        assert row['id'] not in {x['id'] for x in request(operator, 'GET', '/history')['items']}
+        assert {x['id'] for x in request(world.users['supervisor'], 'GET', '/history')['items']} >= {first, row['id'], new_id}

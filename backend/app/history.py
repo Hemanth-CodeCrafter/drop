@@ -11,7 +11,7 @@ def scope(actor):
     if not actor['is_active']: return False
     if actor['role'] == policy.ADMIN: return True
     if actor['role'] == policy.SUPERVISOR: return assigned
-    if actor['role'] == policy.OPERATOR: return or_(assigned, own)
+    if actor['role'] == policy.OPERATOR: return or_(and_(assigned, m.task.c.generated_by == actor['id']), own)
     return False
 
 
@@ -24,10 +24,9 @@ def access(db, actor, tid):
 
 def history_list(db, actor, filters, limit, offset):
     t, ws = m.task, m.work_session
-    effective=select(m.attempt.c.performer_id,m.attempt.c.attempt_number,m.attempt.c.captured_minutes,m.attempt.c.cycles).where(m.attempt.c.task_id==t.c.id,m.attempt.c.state=='completed',m.attempt.c.invalid.is_(False)).order_by(m.attempt.c.attempt_number.desc()).limit(1).correlate(t).lateral('effective')
+    visible_attempt = m.attempt.c.performer_id == actor['id'] if actor['role']==policy.OPERATOR else True
+    effective=select(m.attempt.c.performer_id,m.attempt.c.attempt_number,m.attempt.c.captured_minutes,m.attempt.c.cycles).where(m.attempt.c.task_id==t.c.id,m.attempt.c.state=='completed',m.attempt.c.invalid.is_(False),visible_attempt).order_by(m.attempt.c.attempt_number.desc()).limit(1).correlate(t).lateral('effective')
     visible_effective=t.c.status.notin_(['voided','deleted'])
-    if actor['role']==policy.OPERATOR:
-        visible_effective=and_(visible_effective,or_(effective.c.performer_id==actor['id'],exists(select(m.assignment.c.user_id).where(m.assignment.c.session_id==t.c.session_id,m.assignment.c.user_id==actor['id']).correlate(t))))
     performer=m.user.alias('effective_performer')
     q = select(t, ws.c.session_date, ws.c.site_id, ws.c.shift_id,
                m.site.c.name.label('site_name'), m.shift.c.name.label('shift_name'),
@@ -43,14 +42,14 @@ def history_list(db, actor, filters, limit, offset):
     if filters.get('date_from'): q = q.where(ws.c.session_date >= filters['date_from'])
     if filters.get('date_to'): q = q.where(ws.c.session_date <= filters['date_to'])
     if filters.get('date_from') and filters.get('date_to') and filters['date_from'] > filters['date_to']: s.fail('INVALID_REQUEST','Invalid date range')
-    # Historical access outside an assigned session is restricted to the operator's own attempts.
-    visible_attempt = True
-    if actor['role'] == policy.OPERATOR:
-        visible_attempt = or_(m.attempt.c.performer_id == actor['id'], exists(select(m.assignment.c.user_id).where(m.assignment.c.session_id == t.c.session_id,m.assignment.c.user_id == actor['id']).correlate(t)))
     status = filters.get('status','completed')
     if status == 'aborted': q = q.where(exists(select(m.attempt.c.id).where(m.attempt.c.task_id == t.c.id,m.attempt.c.state == 'aborted',visible_attempt)))
-    elif status == 'selected': q = q.where(exists(select(m.selection.c.id).where(m.selection.c.task_id == t.c.id)))
+    elif status == 'selected':
+        selection=select(m.selection.c.id).where(m.selection.c.task_id == t.c.id)
+        if actor['role']==policy.OPERATOR: selection=selection.where(m.selection.c.actor_id==actor['id'])
+        q=q.where(exists(selection))
     elif status != 'all': q = q.where(t.c.status == status)
+    if status=='completed' and actor['role']==policy.OPERATOR: q=q.where(effective.c.attempt_number.is_not(None))
     if filters.get('performer_id'): q = q.where(exists(select(m.attempt.c.id).where(m.attempt.c.task_id == t.c.id,m.attempt.c.performer_id == filters['performer_id'],visible_attempt)))
     if filters.get('search'):
         needle = filters['search'].strip()
@@ -69,13 +68,15 @@ def history_detail(db,actor,tid):
     if actor['role']==policy.OPERATOR and not s.assigned(db,actor,t['session_id']):
         result['attempts']=[a for a in result['attempts'] if a['performer_id']==actor['id']]
         result['gripper_allocation']=None
+        result['can_delete']=False
+        result['can_switch_gripper']=False
         result['available_to_pick']=False
         if not any(a['attempt_number']==result['effective_attempt_number'] for a in result['attempts']): result['effective_attempt_number']=None
+    if result['status'] in ('voided','deleted'): result['effective_attempt_number']=None
     for a in result['attempts']:
         a['performer_name']=s.one(db,m.user,a['performer_id'])['display_name'] if a['performer_id'] else None
         a['can_correct']=a['state']=='completed' and not a['invalid'] and (actor['role']!=policy.OPERATOR or a['performer_id']==actor['id'])
-        # Assigned operators can see task/attempt outcomes, but correction reasons and
-        # authors are restricted to their own attempts (or scoped supervisor/admin).
+        # Keep correction evidence with its performer and scoped reviewers.
         a['corrections']=s.rows(db,select(m.correction,m.user.c.display_name.label('author_name')).select_from(m.correction).join(m.user,m.correction.c.author_id==m.user.c.id).where(m.correction.c.attempt_id==a['id']).order_by(m.correction.c.created_at,m.correction.c.id)) if actor['role']!=policy.OPERATOR or a['performer_id']==actor['id'] else []
     selected=s.selection_for_task(db,tid)
     result['recovery_selection_id']=selected['id'] if selected and actor['role'] in (policy.SUPERVISOR,policy.ADMIN) else None
@@ -151,8 +152,7 @@ def filter_options(db,actor):
         options[label]=s.rows(db,select(table.c.id,table.c.name).where(table.c.id.in_(select(column).select_from(m.work_session).join(t,t.c.session_id==m.work_session.c.id).where(scope(actor)))).order_by(table.c.name,table.c.id))
     a=m.attempt
     q=select(a.c.performer_id).select_from(a).join(t,t.c.id==a.c.task_id).where(scope(actor))
-    if actor['role']==policy.OPERATOR:
-        q=q.where(or_(a.c.performer_id==actor['id'],exists(select(m.assignment.c.user_id).where(m.assignment.c.session_id==t.c.session_id,m.assignment.c.user_id==actor['id']).correlate(t))))
+    if actor['role']==policy.OPERATOR: q=q.where(a.c.performer_id==actor['id'])
     options['performer']=s.rows(db,select(m.user.c.id,m.user.c.display_name.label('name'),m.user.c.operator_code).where(m.user.c.id.in_(q)).order_by(m.user.c.display_name,m.user.c.id))
     options['allocation']=s.rows(db,select(m.allocation.c.id,(m.site.c.name+' / '+cast(m.work_session.c.session_date,String)+' / '+m.shift.c.name+' / '+m.allocation.c.prefix).label('name')).select_from(m.allocation).join(m.work_session,m.allocation.c.session_id==m.work_session.c.id).join(m.site,m.work_session.c.site_id==m.site.c.id).join(m.shift,m.work_session.c.shift_id==m.shift.c.id).where(m.allocation.c.id.in_(select(t.c.allocation_id).where(scope(actor)))).order_by(m.work_session.c.session_date.desc(),m.site.c.name,m.allocation.c.prefix))
     return options

@@ -1,6 +1,7 @@
 """Dashboard reads and catalogue commands; no execution state changes."""
 from sqlalchemy import select, func, or_, insert, Text
 from . import models as m, services as s
+from .domain import policy
 from .domain.naming import normalize_name
 from .domain.shifts import ShiftDef, validate_shifts
 
@@ -91,6 +92,7 @@ def resolve_workspace(db,actor,key,sid,p):
 def task_query(db,actor,sid,allocation_id=None,status=None,search=None,environment_id=None,workstation_id=None):
     s.read_session(db,actor,sid)
     q=select(m.task).where(m.task.c.session_id==sid)
+    if actor['role']==policy.OPERATOR: q=q.where(m.task.c.generated_by==actor['id'])
     if allocation_id: q=q.where(m.task.c.allocation_id==allocation_id)
     if status: q=q.where(m.task.c.status==status)
     if environment_id: q=q.where(m.task.c.environment_id==environment_id)

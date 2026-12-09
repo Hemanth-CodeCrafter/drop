@@ -41,6 +41,7 @@ export function createApi(base:string,getToken:()=>Promise<string|null>,transpor
   retakeTask:(tid:string,allocationId:string,expectedLast:number,key:string)=>post<TaskDetail>(`/tasks/${id(tid)}/retake`,key,{allocation_id:allocationId,expected_last:expectedLast}),
   deleteTasks:(sid:string,task_ids:string[],key:string)=>post<{deleted_ids:string[];deleted_count:number}>(`/sessions/${id(sid)}/tasks/delete`,key,{task_ids}),
   deleteTask:(tid:string,key:string)=>request<TaskDetail>(`/tasks/${id(tid)}`,undefined,'DELETE',key),
+  switchGripper:(tid:string,allocationId:string,key:string)=>post<TaskDetail>(`/tasks/${id(tid)}/switch-gripper`,key,{allocation_id:allocationId}),
   pickTask:(tid:string,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/pick`,signal,'POST',key),
   leaveTask:(tid:string,selectionId:string,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/leave`,signal,'POST',key,{selection_id:selectionId}),
   startTask:(tid:string,allocationId:string,selectionId:string,allocatedSeconds:number|null,key:string,signal?:AbortSignal)=>request<TaskDetail>(`/tasks/${id(tid)}/start`,signal,'POST',key,{allocation_id:allocationId,selection_id:selectionId,allocated_seconds:allocatedSeconds})};

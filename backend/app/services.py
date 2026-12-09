@@ -2,7 +2,7 @@
 from hashlib import sha256
 from uuid import uuid4
 import json
-from sqlalchemy import select, insert, update, delete, func, text
+from sqlalchemy import or_, and_, select, insert, update, delete, func, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from fastapi.encoders import jsonable_encoder
 from . import models as m
@@ -36,6 +36,10 @@ def permit(db,actor,action,sid=None,performer=None):
 def read_session(db,actor,sid):
     if not actor['is_active'] or (actor['role'] in (policy.OPERATOR,policy.SUPERVISOR) and not assigned(db,actor,sid)): fail('UNAUTHORIZED_ACTION','Session access denied')
     return one(db,m.work_session,sid)
+def require_task_owner(actor, task):
+    if actor['role'] == policy.OPERATOR and task['generated_by'] != actor['id']:
+        fail('UNAUTHORIZED_ACTION', 'Task belongs to another operator')
+
 def audit(db,actor,key,action,table,ident,before,after,reason=None):
     add(db,m.audit,actor_id=actor['id'],action=action,entity_type=table.name,entity_id=ident,old_state=jsonable_encoder(before),new_state=jsonable_encoder(after),reason=reason,request_id=str(uuid4()),idempotency_key=key)
 def authorize_replay(db,actor,scope,payload):
@@ -53,7 +57,10 @@ def authorize_replay(db,actor,scope,payload):
     if action == 'resolve_workspace':
         permit(db,actor,'generate',ident); return
     if action=='delete_tasks':
-        permit(db,actor,'delete_pending',ident); return
+        permit(db,actor,'delete_pending',ident)
+        for tid in payload['task_ids']:
+            require_task_owner(actor, one(db,m.task,tid))
+        return
     if action in ('generate','close','reopen'):
         permit(db,actor,action if action=='generate' else action+'_session',ident); return
     if action in ('history_correct','history_recover'):
@@ -62,12 +69,17 @@ def authorize_replay(db,actor,scope,payload):
         else: history.authorize_recovery(db,actor,ident)
         return
     t=one(db,m.task,ident)
+    if action not in ('complete','abort','finish','leave'):
+        require_task_owner(actor,t)
     performer=None
     if action in ('complete','abort','finish'):
         a=one(db,m.attempt,rest[0])
         if a['task_id']!=ident: fail('INVALID_REQUEST','Attempt does not belong to task')
         performer=a['performer_id']
-    permit(db,actor,{'delete':'delete_pending'}.get(action,action),t['session_id'],performer)
+    permit(db,actor,{'delete':'delete_pending','switch_gripper':'generate'}.get(action,action),t['session_id'],performer)
+    if action=='switch_gripper':
+        if t['generated_by']!=actor['id']:
+            fail('UNAUTHORIZED_ACTION','Only the task generator can move unfinished work')
     if action=='retake' and payload.get('allocation_id')!=t['allocation_id']:
         permit(db,actor,'generate',t['session_id'])
 
@@ -87,7 +99,16 @@ def command(db,actor,key,scope,payload,fn):
             active=selection_for_actor(db,current['id'])
             if not active or str(active['id'])!=existing['response_json'].get('selection_id'):
                 fail('STALE_SELECTION','Selection has changed; pick the task again')
-        return existing['response_json']
+        response=existing['response_json']
+        if current['role']==policy.OPERATOR and isinstance(response,dict) and 'attempts' in response:
+            # Pre-upgrade responses may carry another operator's attempt details.
+            actor_id=str(current['id'])
+            attempts=[item for item in response['attempts']
+                      if item['performer_id']==actor_id
+                      or (item['performer_id'] is None and item['requested_by']==actor_id)]
+            effective=w.effective_attempt(views(attempts))
+            return response|{'attempts':attempts,'effective_attempt_number':effective.number if effective else None}
+        return response
     result=jsonable_encoder(fn())
     db.execute(insert(m.idempotency).values(user_id=actor['id'],key=key,request_hash=digest,status_code=200,response_json=result))
     return result
@@ -313,6 +334,31 @@ def repeat_on_gripper(db,actor,key,source,allocation,p):
     audit(db,actor,key,'repeat_on_gripper',m.task,new['id'],None,new|{'source_task_id':source['id']})
     return detail(db,new['id'])|{'repeat_source_task_id':source['id']}
 
+def switch_gripper(db,actor,key,tid,destination):
+    """Move unfinished work by replacing it atomically and retaining the original audit history."""
+    execution_lock(db)
+    source=one(db,m.task,tid)
+    require_task_owner(actor,source)
+    permit(db,actor,'generate',source['session_id'])
+    session=one(db,m.work_session,source['session_id'],True)
+    source=one(db,m.task,tid,True)
+    # Preserve generator attribution even for privileged operators.
+    if source['generated_by']!=actor['id']:
+        fail('UNAUTHORIZED_ACTION','Only the task generator can move unfinished work')
+    if destination==source['allocation_id']:
+        fail('INVALID_REQUEST','Choose a different gripper')
+    allocation=selected_allocation(db,session['id'],destination,verified=True)
+    attempts=rows(db,select(m.attempt).where(m.attempt.c.task_id==tid))
+    validate_deletion(source,session['status']=='open',selection_for_task(db,tid),attempts)
+    if db.scalar(select(m.selection.c.id).where(m.selection.c.allocation_id==destination)):
+        fail('EQUIPMENT_BUSY','Destination gripper is in use')
+    replacement=repeat_on_gripper(db,actor,key,source,allocation,{})
+    removed=change(db,m.task,tid,status=w.DELETED,deleted_at=now(db))
+    audit(db,actor,key,'switch_gripper',m.task,tid,source,
+          removed|{'replacement_task_id':replacement['id']})
+    return replacement
+
+
 def execution_lock(db):
     """Pilot-wide short transaction lock for task selection/switch/commands/closure.
 
@@ -345,6 +391,7 @@ def pick_task(db,actor,key,tid):
     execution_lock(db)
     t=one(db,m.task,tid); session=one(db,m.work_session,t['session_id'],True); t=one(db,m.task,tid,True)
     permit(db,actor,'pick',session['id'])
+    require_task_owner(actor,t)
     if session['status']!='open': fail('SESSION_CLOSED','Session is closed')
     selected_allocation(db,session['id'],t['allocation_id'],verified=True)
     prior=selection_for_actor(db,actor['id'])
@@ -388,7 +435,13 @@ def leave_task(db,actor,key,tid,p):
     return selection_response(db,tid,actor,{'code':'SELECTION_RELEASED','task_uuid':tid,'returned_to_available':True,'message':'Task selection released. No attempt was started.'})
 
 def detail(db,tid,actor=None):
-    t=one(db,m.task,tid); at=rows(db,select(m.attempt).where(m.attempt.c.task_id==tid).order_by(m.attempt.c.attempt_number)); effective=w.effective_attempt(views(at))
+    t=one(db,m.task,tid)
+    attempts=select(m.attempt).where(m.attempt.c.task_id==tid).order_by(m.attempt.c.attempt_number)
+    if actor and actor['role']==policy.OPERATOR:
+        attempts=attempts.where(or_(m.attempt.c.performer_id==actor['id'],
+                                   and_(m.attempt.c.performer_id.is_(None),m.attempt.c.requested_by==actor['id'])))
+    at=rows(db,attempts)
+    effective=w.effective_attempt(views(at))
     devices={d['attempt_id']:d for d in rows(db,select(m.device).join(m.attempt,m.attempt.c.id==m.device.c.attempt_id).where(m.attempt.c.task_id==tid))}
     for a in at:
         a['device']=devices.get(a['id'])
@@ -402,13 +455,22 @@ def detail(db,tid,actor=None):
                and (not occupied or (actor is not None and occupied['actor_id']==actor['id']))
                and session_open)
     provisional=task_code(allocation['prefix'],allocation['next_task_seq']) if owned and t['task_seq'] is None else None
-    return {**t,'can_delete':session_open and not selected and t['status'] in (w.PENDING,w.INCOMPLETE) and t['task_seq'] is None and all(a['state']==w.A_ABORTED for a in at),'session_open':session_open,'selection_id':owned['id'] if owned else None,'selected_by_me':bool(owned),'provisional_task_id':provisional,'provisional_title':display_title(t['title_body'],allocation['prefix'],allocation['next_task_seq']) if provisional else None,'available_to_pick':available,'gripper_allocation':allocation,'task_id':task_code(t['task_prefix'],t['task_seq']) if t['task_seq'] else None,'title':display_title(t['title_body'],t['task_prefix'],t['task_seq']),'time_slot':time_slot(t['first_started_at']) if t['first_started_at'] else None,'materials':rows(db,select(m.material).where(m.material.c.task_id==tid).order_by(m.material.c.position)),'attempts':at,'effective_attempt_number':effective.number if effective else None,'server_time':now(db)}
+    can_delete=(session_open and not selected and t['status'] in (w.PENDING,w.INCOMPLETE)
+                and t['task_seq'] is None and not db.scalar(select(m.attempt.c.id).where(m.attempt.c.task_id==tid,m.attempt.c.state!=w.A_ABORTED).limit(1)))
+    replacement_id=None
+    if t['status']==w.DELETED:
+        replacement_id=db.scalar(select(m.audit.c.new_state['replacement_task_id'].astext)
+                                 .where(m.audit.c.entity_id==tid,m.audit.c.entity_type=='task',
+                                        m.audit.c.action=='switch_gripper').limit(1))
+    return {**t,'replacement_task_id':replacement_id,'can_delete':can_delete,'can_switch_gripper':bool(can_delete and actor and t['generated_by']==actor['id']),'session_open':session_open,'selection_id':owned['id'] if owned else None,'selected_by_me':bool(owned),'provisional_task_id':provisional,'provisional_title':display_title(t['title_body'],allocation['prefix'],allocation['next_task_seq']) if provisional else None,'available_to_pick':available,'gripper_allocation':allocation,'task_id':task_code(t['task_prefix'],t['task_seq']) if t['task_seq'] else None,'title':display_title(t['title_body'],t['task_prefix'],t['task_seq']),'time_slot':time_slot(t['first_started_at']) if t['first_started_at'] else None,'materials':rows(db,select(m.material).where(m.material.c.task_id==tid).order_by(m.material.c.position)),'attempts':at,'effective_attempt_number':effective.number if effective else None,'server_time':now(db)}
 def views(at): return [w.AttemptView(a['attempt_number'],a['state'],a['invalid']) for a in at]
 def task_command(db,actor,key,tid,action,p,attempt_id=None):
     execution_lock(db)
     initial=one(db,m.task,tid); s=one(db,m.work_session,initial['session_id'],True); t=one(db,m.task,tid,True)
     at=rows(db,select(m.attempt).where(m.attempt.c.task_id==tid).order_by(m.attempt.c.attempt_number).with_for_update()); last=at[-1] if at else None
     permit(db,actor,{'delete':'delete_pending'}.get(action,action),s['id'],last['performer_id'] if last else None)
+    if action not in ('finish','complete','abort'):
+        require_task_owner(actor,t)
     allocation=selected_allocation(db,s['id'],t['allocation_id'])
     if action in ('start','retake'):
         selected=selected_allocation(db,s['id'],p['allocation_id'],verified=True) if p.get('allocation_id') else None
@@ -508,7 +570,9 @@ def delete_tasks(db,actor,key,sid,ids):
     selections={x['task_id'] for x in rows(db,select(m.selection).where(m.selection.c.task_id.in_(ids)))}
     attempts={tid:[] for tid in ids}
     for a in rows(db,select(m.attempt).where(m.attempt.c.task_id.in_(ids))): attempts[a['task_id']].append(a)
-    for t in tasks: validate_deletion(t,session['status']=='open',t['id'] in selections,attempts[t['id']])
+    for t in tasks:
+        require_task_owner(actor,t)
+        validate_deletion(t,session['status']=='open',t['id'] in selections,attempts[t['id']])
     updated={t['id']:t for t in rows(db,update(m.task).where(m.task.c.id.in_(ids)).values(status=w.DELETED,deleted_at=func.clock_timestamp()).returning(m.task))}
     db.execute(insert(m.audit),[dict(actor_id=actor['id'],action='delete',entity_type=m.task.name,entity_id=t['id'],old_state=jsonable_encoder(t),new_state=jsonable_encoder(updated[t['id']]),reason=None,request_id=str(uuid4()),idempotency_key=key) for t in tasks])
     return {'deleted_ids':ids,'deleted_count':len(ids)}

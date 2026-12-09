@@ -310,8 +310,21 @@ def task(tid:UUID,db:DB,actor:Actor):
     t=s.one(db,m.task,tid); s.read_session(db,actor,t['session_id'])
     # A shared session lock keeps task, attempt and material reads consistent with commands.
     db.execute(select(m.work_session.c.id).where(m.work_session.c.id==t['session_id']).with_for_update(read=True))
-    s.read_session(db,actor,t['session_id']); return s.detail(db,tid,actor)
+    s.read_session(db,actor,t['session_id'])
+    # A pre-existing selection may be finished by its holder after upgrade.
+    selected=s.selection_for_task(db,tid)
+    if not selected or selected['actor_id']!=actor['id']:
+        s.require_task_owner(actor,t)
+    return s.detail(db,tid,actor)
 def run(db,actor,key,tid,action,data,aid=None): return s.command(db,actor,key,[action,tid,aid],data,lambda:s.task_command(db,actor,key,tid,action,data,aid))
+class SwitchGripper(Input):
+    allocation_id:UUID
+
+@app.post('/api/v1/tasks/{tid}/switch-gripper')
+def switch_gripper(tid:UUID,p:SwitchGripper,db:DB,actor:Actor,key:Key):
+    return s.command(db,actor,key,['switch_gripper',tid],p.model_dump(),
+                     lambda:s.switch_gripper(db,actor,key,tid,p.allocation_id))
+
 @app.post('/api/v1/tasks/{tid}/pick')
 def pick(tid:UUID,db:DB,actor:Actor,key:Key): return s.command(db,actor,key,['pick',tid],{},lambda:s.pick_task(db,actor,key,tid))
 @app.post('/api/v1/tasks/{tid}/leave')
