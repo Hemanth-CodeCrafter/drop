@@ -296,7 +296,7 @@ def start(page, minutes='4', seconds='20'):
 def finish(page, default):
     page.get_by_role('button', name='Finish', exact=True).click()
     expect(page.get_by_role('heading', name='Confirm completion')).to_be_visible(timeout=15000)
-    expect(page.locator('#cycles')).to_have_value('8')
+    expect(page.locator('#cycles')).to_have_value(str(int(float(default) * 2)))
     expect(page.locator('#captured')).to_have_value(default)
 
 
@@ -938,7 +938,8 @@ def test_owned_tasks_shared_counter_and_switch_gripper(browser, world):
 
 
 def test_operator_layout_on_narrow_screen(browser, world):
-    seed_tasks(world, ['Mobile sample'])
+    material = 'Mobile sample with an unusually long task label for monochrome camera framing'
+    [sample] = seed_tasks(world, [material])
     with actor_browser(browser, world.users['operator'], 'narrow-operator-layout') as context:
         dashboard = login(context, world.users['operator'])
         dashboard.set_viewport_size({'width': 390, 'height': 844})
@@ -948,13 +949,83 @@ def test_operator_layout_on_narrow_screen(browser, world):
         expect(setup.get_by_role('link', name='Change setup')).to_be_visible()
         assert dashboard.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
-        execution = open_task(context, dashboard, 'STACKING MOBILE SAMPLE ON THE TABLE 1')
+        execution = open_task(context, dashboard, f'STACKING {material.upper()} ON THE TABLE 1')
         execution.set_viewport_size({'width': 390, 'height': 844})
         expect(execution.get_by_text('Ready to start', exact=True)).to_be_visible()
-        start(execution)
+        execution.evaluate("""() => {
+          window.dropFullscreenRequests = 0;
+          Element.prototype.requestFullscreen = () => {
+            window.dropFullscreenRequests += 1;
+            return Promise.reject(new Error('Fullscreen unavailable in this test'));
+          };
+        }""")
+        execution.get_by_label('Try landscape when starting').check()
+        start(execution, '4', '50')
+        assert execution.evaluate('window.dropFullscreenRequests') == 1
+        expect(execution.get_by_text('Rotate your phone for landscape.', exact=True)).to_be_visible()
+        expect(execution.get_by_role('link', name='History', exact=True)).to_be_hidden()
+        execution.set_viewport_size({'width': 740, 'height': 360})
+        expect(execution.get_by_text('Rotate your phone for landscape.', exact=True)).to_be_hidden()
+        title = execution.locator('.slate-frame h1')
+        expect(title).to_contain_text(material.upper())
+        expect(title).to_have_css('color', 'rgb(0, 0, 0)')
+        expect(execution.locator('.slate-screen')).to_have_css('background-color', 'rgb(255, 255, 255)')
+        execution.wait_for_function("""() => {
+          const heading = document.querySelector('.slate-frame h1');
+          return heading && heading.scrollHeight <= heading.parentElement.clientHeight;
+        }""")
+        execution.get_by_role('button', name='Compact title').click()
+        expect(execution.get_by_role('button', name='Compact title')).to_have_attribute('aria-pressed', 'true')
+        expect(execution.get_by_role('button', name='Finish', exact=True)).to_have_text('■')
         expect(execution.get_by_text('Recording', exact=True)).to_be_visible()
-        finish(execution, '4')
+        execution.evaluate("""() => {
+          let fullscreen = null;
+          Object.defineProperty(document, 'fullscreenElement', {get: () => fullscreen});
+          Element.prototype.requestFullscreen = async function () {
+            fullscreen = this;
+            document.dispatchEvent(new Event('fullscreenchange'));
+          };
+          document.exitFullscreen = async () => {
+            fullscreen = null;
+            document.dispatchEvent(new Event('fullscreenchange'));
+          };
+          screen.orientation.lock = async value => { window.dropOrientation = value; };
+          screen.orientation.unlock = () => { window.dropOrientation = null; };
+        }""")
+        execution.get_by_role('button', name='Fullscreen landscape').click()
+        expect(execution.get_by_role('button', name='Exit fullscreen')).to_be_visible()
+        execution.wait_for_function("window.dropOrientation === 'landscape'")
+        finish(execution, '4.5')
+        expect(execution.locator('#cycles')).to_have_value('9')
         expect(execution.get_by_text('Awaiting confirmation', exact=True)).to_be_visible()
+        execution.wait_for_function("document.fullscreenElement === null && window.dropOrientation === null")
+        expect(execution.get_by_role('link', name='History', exact=True)).to_be_visible()
         assert execution.evaluate('document.documentElement.scrollWidth <= innerWidth')
-        complete(execution, 4, 8)
+        complete(execution, 4.5, 10)
+        assert task(world, sample['id'])['attempts'][0]['cycles'] == 10
         expect(execution.get_by_text('completed', exact=True).first).to_be_visible()
+
+
+def test_history_filters_and_workspace_settings_on_mobile(browser, world):
+    seed_tasks(world, ['History layout sample'])
+    with actor_browser(browser, world.users['operator'], 'history-layout') as context:
+        dashboard = login(context, world.users['operator'])
+        dashboard.set_viewport_size({'width': 320, 'height': 844})
+        workspace(dashboard, world)
+        setup = dashboard.get_by_role('region', name='Workspace setup')
+        expect(setup.get_by_role('button', name='Forget saved workspace')).to_be_visible()
+        dashboard.get_by_role('link', name='History', exact=True).click()
+        expect(dashboard.get_by_role('heading', name='Task history', exact=True)).to_be_visible()
+        dashboard.get_by_label('Status', exact=True).select_option('pending')
+        dashboard.get_by_text('More filters', exact=True).click()
+        dashboard.get_by_label('Equipment assignment', exact=True).select_option(str(world.allocations['A']['id']))
+        expect(dashboard.get_by_text('More filters (1 active)', exact=True)).to_be_visible()
+        record = dashboard.get_by_role('link', name='STACKING HISTORY LAYOUT SAMPLE ON THE TABLE 1', exact=True)
+        expect(record).to_be_visible()
+        assert dashboard.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        record.click()
+        expect(dashboard.get_by_role('heading', name='Attempt history')).to_be_visible()
+        expect(dashboard.get_by_text('No visible attempts.', exact=True)).to_be_visible()
+        dashboard.get_by_role('link', name='← Task history', exact=True).click()
+        dashboard.get_by_role('button', name='Reset filters', exact=True).click()
+        expect(dashboard.get_by_label('Status', exact=True)).to_have_value('completed')

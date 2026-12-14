@@ -126,21 +126,6 @@
   @apply mt-4 min-w-0;
  }
 
- .recording-timer {
-  @apply rounded-xl border px-3 py-6 text-center;
-  background: var(--operator-canvas);
-  border-color: var(--operator-line);
- }
-
- .recording-timer[data-overtime="true"] {
-  @apply border-amber-300 bg-amber-50 text-amber-950;
- }
-
- .recording-clock {
-  @apply my-2 font-semibold leading-none tracking-tight;
-  font-size: clamp(2rem, 9vw, 4.75rem);
- }
-
  @media (min-width: 1050px) {
   .workspace-context {
    @apply sticky top-2 z-10 shadow-sm;
@@ -152,6 +137,170 @@
 
   .recording-layout {
    grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+  }
+ }
+}
+
+@layer components {
+ .history-search {
+  @apply grid gap-3 sm:grid-cols-2 lg:grid-cols-4;
+ }
+
+ .history-filter-actions {
+  @apply mt-3 flex flex-wrap items-start gap-3;
+ }
+
+ .history-filter-actions details {
+  @apply min-w-0 basis-full rounded-lg border p-3 sm:flex-1;
+  border-color: var(--operator-line);
+ }
+
+ .history-filter-actions summary, .history-attempt summary {
+  @apply cursor-pointer text-sm font-medium;
+ }
+
+ .history-row-heading {
+  @apply flex flex-wrap items-start justify-between gap-2;
+ }
+
+ .tracker-copy-tools, .history-attempt-metrics {
+  @apply rounded-xl border p-3;
+  background: var(--operator-canvas);
+  border-color: var(--operator-line);
+ }
+
+ .history-measurements {
+  @apply mt-1 text-sm font-medium;
+ }
+
+ .history-attempt {
+  @apply border-t py-4;
+  border-color: var(--operator-line);
+ }
+
+ .history-attempt h3 {
+  @apply font-semibold;
+ }
+
+ .history-attempt-metrics {
+  @apply grid grid-cols-2 gap-3 sm:grid-cols-4;
+ }
+
+ .history-attempt-metrics dt {
+  @apply text-xs text-slate-600;
+ }
+
+ .history-attempt-metrics dd {
+  @apply font-semibold tabular-nums;
+ }
+}
+
+@layer components {
+ /* Only a running recording takes over the camera display. */
+ #root:has(.slate-screen) > header {
+  display: none;
+ }
+
+ #root > main:has(.slate-screen) {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+ }
+
+ #root > main:has(.slate-screen) > .recording-page {
+  margin-block: 0;
+ }
+
+ #root > main:has(.slate-screen) > :not(.recording-page) {
+  display: none;
+ }
+
+ .recording-page:fullscreen {
+  overflow: auto;
+  background: white;
+ }
+
+ .slate-screen {
+  min-height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+           env(safe-area-inset-bottom) env(safe-area-inset-left);
+  color: #000;
+  background: #fff;
+ }
+
+ .recording-slate {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 0.5rem;
+  height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  min-height: 12rem;
+  padding: clamp(0.5rem, 2vw, 1.5rem);
+ }
+
+ .slate-frame {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  place-items: safe center;
+  overflow: auto;
+ }
+
+ .slate-frame h1 {
+  width: 100%;
+  margin: 0;
+  color: #000;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: clamp(1.5rem, 8vw, 6rem);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  text-wrap: balance;
+ }
+
+ .slate-footer {
+  @apply flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-black/20 pt-1;
+ }
+
+ .slate-time {
+  @apply flex flex-wrap items-baseline gap-x-2 text-sm font-medium;
+ }
+
+ .slate-actions {
+  @apply flex min-w-0 flex-wrap items-center gap-1;
+ }
+
+ .recording-icon {
+  @apply inline-grid h-11 min-w-11 place-items-center rounded-md border border-black/25 px-1 text-lg text-black;
+ }
+
+ .recording-icon[aria-pressed="true"] {
+  @apply border-black bg-slate-100;
+ }
+
+ .slate-rotate-hint {
+  @apply px-3 pb-2 text-center text-xs;
+ }
+
+ @media (orientation: landscape) {
+  .slate-rotate-hint {
+   display: none;
+  }
+ }
+
+ /* Content wrap stays local to the component on narrow touchscreens. */
+ @media (max-width: 420px) {
+  .workspace-context dl {
+   flex-basis: 100%;
+  }
+
+  .operator-page fieldset, .operator-page form, .operator-page section {
+   min-inline-size: 0;
+  }
+
+  .operator-page details, .operator-page .muted, .operator-page dd {
+   overflow-wrap: anywhere;
   }
  }
 }

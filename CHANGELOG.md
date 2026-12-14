@@ -1,5 +1,18 @@
 # DROP changelog
 
+## Operator interface — mobile camera recording
+
+- Use a full-screen, high-contrast recording slate with an automatically sized title, a compact timer, and labelled icon controls.
+- Let the operator request landscape on Start or during recording. Return to the regular layout after Finish or Abort, and support manual rotation when the browser declines the request.
+- Allow long labels and forms to wrap on narrow workspace and history screens.
+
+## Operator interface — history and workspace settings
+
+- Keep search, status, and dates visible in History. Group the remaining filters and show how many are active.
+- Make recording measurements, correction history, and manual Tracker copy distinct within the existing workflows.
+- Label workspace setup and explain what forgetting a saved workspace clears.
+- Default to one cycle per full 30 seconds of the selected countdown. Operators can edit the suggested count.
+
 ## Operator interface — workspace and recording
 
 - Put the task queue beside generation on wide screens and ahead of setup on narrow screens. Keep site, session, gripper, and the next Task ID together above the queue.
