@@ -1,6 +1,14 @@
-# DROP — Phase 3G candidate: task and attempt history
+# DROP — recording operations
 
-Based on the uploaded merged Phase 3E main commit `fcbc221c9b9c01bc293f1a97a1650f257b841ff5`. Current local backend: 81 passed, 60 PostgreSQL tests skipped. CI target: 141 backend + 42 frontend tests, full frontend typecheck/build. These are acceptance targets, not verified CI results. See `docs/PHASE3E1_REPORT.md`, `docs/TEST_RESULTS.txt`, `CHANGELOG.md`.
+DROP includes the operator workspace, recording, task history, workspace settings and manual Tracker export. See `CHANGELOG.md` for release history.
+
+## Mobile recording
+
+Start a recording to show the task title in black on white, with a compact timer and icon controls. The title adjusts to the available space. Use **Aa** to switch to a smaller title cap, and **Fullscreen landscape** to request fullscreen again.
+
+On touch devices, **Try landscape when starting** is preselected. Browsers that allow orientation lock can rotate the recording screen. If the browser refuses, rotate the phone manually. Finishing or aborting brings back the usual recording controls.
+
+For a separate phone, use the authenticated HTTPS frontend and API setup in `frontend/README.md`. The trusted local pilot binds to loopback and is for the device running the servers.
 
 ## Setup
 Python 3.12+, PostgreSQL 15+ (16 recommended), Supabase asymmetric JWT signing. From `backend/`:
@@ -17,7 +25,7 @@ export DROP_CORS_ORIGINS=http://localhost:5173
 uvicorn app.main:app --reload
 ```
 
-Local Compose credentials are for development only. `/health` is liveness, `/docs` exposes the API. Protected calls require valid Supabase token and active DROP profile. `scripts/demo_seed.sql` is optional disposable local provisioning (requires actual auth UUID); no public signup. Assign operators to sessions through existing administrative provisioning. Frontend setup: `frontend/README.md`. Current UI is read-only; full dashboard and execution workflow are upcoming. Authentication simplification deferred, not disabled.
+Local Compose credentials are for development only. `/health` is liveness, `/docs` exposes the API. Protected calls require valid Supabase token and active DROP profile. `scripts/demo_seed.sql` is optional disposable local provisioning (requires actual auth UUID); no public signup. Assign operators to sessions through existing administrative provisioning. Frontend setup: `frontend/README.md`.
 
 Uvicorn validates runtime configuration at startup. Set `DATABASE_URL` in the
 same shell and configure `SUPABASE_URL` for authenticated mode. With

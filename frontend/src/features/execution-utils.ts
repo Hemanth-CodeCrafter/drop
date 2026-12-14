@@ -3,7 +3,8 @@ export function timerSeconds(minutes:string,seconds:string):number|null {
  const m=Number(minutes),s=Number(seconds),total=m*60+s;
  return Number.isSafeInteger(total)&&s<60&&total>0&&total<=86400?total:null;
 }
-export function suggestedMinutes(allocated:number):number{return Math.floor(allocated/30)/2}
+export function suggestedCycles(allocated:number):number{return Math.floor(allocated/30)}
+export function suggestedMinutes(allocated:number):number{return suggestedCycles(allocated)/2}
 export function elapsedAt(start:string,server:string,deltaMs:number,finished?:string|null):number{
  return Math.max(0,(Date.parse(finished||server)-Date.parse(start)+(finished?0:Math.max(0,deltaMs)))/1000);
 }
