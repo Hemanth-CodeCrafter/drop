@@ -622,7 +622,8 @@ def test_equipment_history_and_session_isolation(browser, world):
         expect(delete_page.get_by_role('button',name='Pick task',exact=True)).to_be_visible()
         assert task(world,unused)['attempts']==[]
         accept_dialog(delete_page,'Delete uncompleted task')
-        expect(delete_page.get_by_text('Equipment prefix A · deleted',exact=True)).to_be_visible()
+        expect(delete_page.locator('.status')).to_have_text('deleted')
+        expect(delete_page.locator('.recording-equipment')).to_contain_text('Gripper A')
         assert task(world,unused)['status']=='deleted' and task(world,unused)['task_id'] is None
         # Leave another Pending task behind before the next working session.
         pending=seed_tasks(world,['Pending cup'])[0]['id']
@@ -934,3 +935,26 @@ def test_owned_tasks_shared_counter_and_switch_gripper(browser, world):
         assert {x['id'] for x in request(other, 'GET', '/history')['items']} == {row['id']}
         assert row['id'] not in {x['id'] for x in request(operator, 'GET', '/history')['items']}
         assert {x['id'] for x in request(world.users['supervisor'], 'GET', '/history')['items']} >= {first, row['id'], new_id}
+
+
+def test_operator_layout_on_narrow_screen(browser, world):
+    seed_tasks(world, ['Mobile sample'])
+    with actor_browser(browser, world.users['operator'], 'narrow-operator-layout') as context:
+        dashboard = login(context, world.users['operator'])
+        dashboard.set_viewport_size({'width': 390, 'height': 844})
+        workspace(dashboard, world)
+        setup = dashboard.get_by_role('region', name='Current recording setup')
+        expect(setup).to_contain_text('A-01')
+        expect(setup.get_by_role('link', name='Change setup')).to_be_visible()
+        assert dashboard.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+        execution = open_task(context, dashboard, 'STACKING MOBILE SAMPLE ON THE TABLE 1')
+        execution.set_viewport_size({'width': 390, 'height': 844})
+        expect(execution.get_by_text('Ready to start', exact=True)).to_be_visible()
+        start(execution)
+        expect(execution.get_by_text('Recording', exact=True)).to_be_visible()
+        finish(execution, '4')
+        expect(execution.get_by_text('Awaiting confirmation', exact=True)).to_be_visible()
+        assert execution.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        complete(execution, 4, 8)
+        expect(execution.get_by_text('completed', exact=True).first).to_be_visible()

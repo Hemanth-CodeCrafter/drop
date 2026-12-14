@@ -1,5 +1,11 @@
 # DROP changelog
 
+## Operator interface — workspace and recording
+
+- Put the task queue beside generation on wide screens and ahead of setup on narrow screens. Keep site, session, gripper, and the next Task ID together above the queue.
+- Show the recording stage, equipment, timer, and confirmation controls together, with attempt history alongside them when space allows.
+- Apply charcoal, warm neutral, and deep blue styling, with text labels and distinct status treatments for recording and confirmation.
+
 ## Phase 3J — optional gripper switching and personal task queues
 
 - Operators see the tasks they generated in the session queue and only their own recording measurements in History. Scoped supervisors and admins retain review access. Existing selections can be finished or released after upgrade.
